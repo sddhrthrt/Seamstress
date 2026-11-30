@@ -488,6 +488,8 @@ public partial class AppController : INotifyPropertyChanged
     /// </summary>
     public void ContextSelect(double x, double y)
     {
+        if (_workspace.SelectedSegmentId != null)
+            return;
         var point = new Vector2((float)x, (float)y);
         if (_editor.HitPiece(point) is { } piece)
         {

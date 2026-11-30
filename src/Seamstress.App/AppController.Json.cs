@@ -19,6 +19,7 @@ public partial class AppController
     {
         var doc = _workspace.Document;
         var selectedSegment = _workspace.SelectedSegment;
+        bool segmentEditable = selectedSegment != null && _workspace.SegmentTopologyMatches(selectedSegment.Id);
         var sb = new StringBuilder("[");
         bool first = true;
         void Row(string id, string kind, string name, int depth, bool visible, bool expanded, bool selected, bool hasChildren, string extra)
@@ -80,8 +81,10 @@ public partial class AppController
                     if (piece == null || piece.GroupId != parent)
                         continue;
                     var material = doc.FindMaterial(piece.MaterialId);
+                    bool prototype = selectedSegment != null && piece.SegmentId == selectedSegment.Id && piece.Id == selectedSegment.PrototypePieceId;
+                    bool editable = selectedSegment == null ? piece.SegmentId == null : segmentEditable && prototype;
                     Row(piece.Id, "piece", piece.Name, depth, piece.Visible, false, _workspace.SelectedPieces.Contains(piece.Id), false,
-                        $",\"garment\":{Q(garment.Id)},\"groupId\":{Q(piece.GroupId)},\"color\":{Q(material?.Color ?? "#C8CED8")},\"segmentId\":{Q(piece.SegmentId)},\"locked\":{B(piece.SegmentId != null)},\"highlighted\":{B(selectedSegment?.IncludesPiece(piece.Id) == true)}");
+                        $",\"garment\":{Q(garment.Id)},\"groupId\":{Q(piece.GroupId)},\"color\":{Q(material?.Color ?? "#C8CED8")},\"segmentId\":{Q(piece.SegmentId)},\"locked\":{B(piece.SegmentId != null && !editable)},\"highlighted\":{B(selectedSegment?.IncludesPiece(piece.Id) == true)},\"prototype\":{B(prototype)},\"editable\":{B(editable)}");
                 }
             }
             Children(null, 1);

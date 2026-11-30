@@ -325,11 +325,12 @@ public sealed class PatternEditor
     /// </summary>
     private bool SelectPiecePoints(Vector2 world, bool additive)
     {
-        if (HitPiece(world) is not { } piece || piece.SegmentId != null)
+        if (HitPiece(world) is not { } piece || !CanEditPoint(piece))
             return false;
         if (_workspace.History.InTransaction)
             _workspace.History.Cancel();
         _drag = Drag.None;
+        bool segmentMode = _workspace.SelectedSegmentId != null;
         var keep = additive && _tool == PatternTool.TransformPoints ? _points.ToList() : new List<(string, int)>();
         Tool = PatternTool.TransformPoints;
         _points.Clear();
@@ -339,7 +340,8 @@ public sealed class PatternEditor
             if (!_points.Contains((piece.Id, i)))
                 _points.Add((piece.Id, i));
         }
-        _workspace.SelectPiece(piece.Id, additive);
+        if (!segmentMode)
+            _workspace.SelectPiece(piece.Id, additive);
         Changed?.Invoke();
         return true;
     }
@@ -347,7 +349,7 @@ public sealed class PatternEditor
     /// <summary>Moves the point or curve control being dragged in Edit Points; Shift puts it on the grid.</summary>
     private void DragPoint(Vector2 world)
     {
-        if (Doc.FindPiece(_dragPiece) is not { } owner || owner.SegmentId != null || _dragIndex >= owner.PointCount)
+        if (Doc.FindPiece(_dragPiece) is not { } owner || !CanEditPoint(owner) || _dragIndex >= owner.PointCount)
             return;
         var target = (_constrain ? SnapToGrid(world) : world) - owner.Origin;
         if (_drag == Drag.Point)
@@ -419,8 +421,42 @@ public sealed class PatternEditor
         }
     }
 
+    private bool CanEditPoint(PatternPiece piece)
+    {
+        if (_workspace.SelectedSegment is { } segment)
+            return segment.PrototypePieceId == piece.Id && piece.SegmentId == segment.Id;
+        return piece.SegmentId == null;
+    }
+
+    private IEnumerable<(Garment Garment, PatternPiece Piece)> PointEditablePieces()
+    {
+        if (_workspace.SelectedSegment is { } segment)
+        {
+            if (_workspace.SegmentTopologyMatches(segment.Id)
+                && Doc.FindPiece(segment.PrototypePieceId) is { } prototype
+                && Doc.GarmentOfPiece(prototype.Id) is { } garment
+                && Workspace.IsEffectivelyVisible(garment, prototype) && prototype.Points.Count >= 3)
+                yield return (garment, prototype);
+            yield break;
+        }
+        foreach (var target in VisiblePieces())
+        {
+            if (target.Piece.SegmentId == null)
+                yield return target;
+        }
+    }
+
     public PatternPiece? HitPiece(Vector2 world)
     {
+        if (_workspace.SelectedSegmentId != null)
+        {
+            foreach (var (_, piece) in PointEditablePieces())
+            {
+                if (Outline.Contains(piece, world - piece.Origin))
+                    return piece;
+            }
+            return null;
+        }
         foreach (var (_, piece) in VisiblePieces())
         {
             // A hole shows what is underneath, so a click there goes through to it.
@@ -434,10 +470,8 @@ public sealed class PatternEditor
     {
         (PatternPiece, int)? best = null;
         float bestDistance = tolerance;
-        foreach (var (_, piece) in VisiblePieces())
+        foreach (var (_, piece) in PointEditablePieces())
         {
-            if (piece.SegmentId != null)
-                continue;
             for (int i = 0; i < piece.PointCount; i++)
             {
                 float d = Vector2.Distance(piece.PointAt(i).Position + piece.Origin, world);
@@ -452,10 +486,17 @@ public sealed class PatternEditor
     }
 
     public (PatternPiece Piece, int Edge, Vector2 Closest)? HitEdge(Vector2 world, float tolerance)
+        => HitEdge(VisiblePieces(), world, tolerance);
+
+    private (PatternPiece Piece, int Edge, Vector2 Closest)? HitPointEditEdge(Vector2 world, float tolerance)
+        => HitEdge(PointEditablePieces(), world, tolerance);
+
+    private static (PatternPiece Piece, int Edge, Vector2 Closest)? HitEdge(
+        IEnumerable<(Garment Garment, PatternPiece Piece)> pieces, Vector2 world, float tolerance)
     {
         (PatternPiece, int, Vector2)? best = null;
         float bestDistance = tolerance;
-        foreach (var (_, piece) in VisiblePieces())
+        foreach (var (_, piece) in pieces)
         {
             var local = world - piece.Origin;
             for (int e = 0; e < piece.EdgeCount; e++)
@@ -511,9 +552,10 @@ public sealed class PatternEditor
 
     private (PatternPiece Piece, int Edge)? HitControl(Vector2 world, float tolerance)
     {
-        foreach (var piece in _workspace.SelectedPieceObjects())
+        bool segmentMode = _workspace.SelectedSegmentId != null;
+        foreach (var (_, piece) in PointEditablePieces())
         {
-            if (piece.SegmentId != null)
+            if (!segmentMode && !_workspace.SelectedPieces.Contains(piece.Id))
                 continue;
             for (int e = 0; e < piece.EdgeCount; e++)
             {
@@ -698,7 +740,7 @@ public sealed class PatternEditor
     {
         get
         {
-            _points.RemoveAll(p => Doc.FindPiece(p.PieceId) is not { } piece || piece.SegmentId != null || p.Index >= piece.PointCount);
+            _points.RemoveAll(p => Doc.FindPiece(p.PieceId) is not { } piece || !CanEditPoint(piece) || p.Index >= piece.PointCount);
             return _points;
         }
     }
@@ -729,9 +771,10 @@ public sealed class PatternEditor
         if (_tool != PatternTool.Select)
             return Array.Empty<(string, int)>();
         var all = new List<(string, int)>();
-        foreach (var (_, piece) in VisiblePieces())
+        bool segmentMode = _workspace.SelectedSegmentId != null;
+        foreach (var (_, piece) in PointEditablePieces())
         {
-            if (piece.SegmentId != null || !_workspace.SelectedPieces.Contains(piece.Id))
+            if (!segmentMode && !_workspace.SelectedPieces.Contains(piece.Id))
                 continue;
             for (int i = 0; i < piece.PointCount; i++)
                 all.Add((piece.Id, i));
@@ -756,13 +799,27 @@ public sealed class PatternEditor
     /// <summary>Ctrl+A with the Transform Points tool: every point of the active garment.</summary>
     public bool SelectAllPoints()
     {
-        if (_tool != PatternTool.TransformPoints || _uvMode || _workspace.ActiveGarment is not { } garment)
+        if (_tool != PatternTool.TransformPoints || _uvMode)
             return false;
         _points.Clear();
-        foreach (var piece in garment.Pieces.Where(p => p.SegmentId == null && Workspace.IsEffectivelyVisible(garment, p)))
+        if (_workspace.SelectedSegment is { } segment)
         {
-            for (int i = 0; i < piece.PointCount; i++)
-                _points.Add((piece.Id, i));
+            if (!_workspace.SegmentTopologyMatches(segment.Id) || Doc.FindPiece(segment.PrototypePieceId) is not { } prototype)
+                return false;
+            for (int i = 0; i < prototype.PointCount; i++)
+                _points.Add((prototype.Id, i));
+        }
+        else if (_workspace.ActiveGarment is { } garment)
+        {
+            foreach (var piece in garment.Pieces.Where(p => p.SegmentId == null && Workspace.IsEffectivelyVisible(garment, p)))
+            {
+                for (int i = 0; i < piece.PointCount; i++)
+                    _points.Add((piece.Id, i));
+            }
+        }
+        else
+        {
+            return false;
         }
         Changed?.Invoke();
         return true;
@@ -771,7 +828,7 @@ public sealed class PatternEditor
     /// <summary>Delete with the Transform Points tool: removes the selected points. False when there are none.</summary>
     public bool DeleteSelectedPoints()
     {
-        if (_tool != PatternTool.TransformPoints || SelectedPoints.Count == 0)
+        if ((_tool != PatternTool.TransformPoints && !(_tool == PatternTool.EditPoints && _workspace.SelectedSegmentId != null)) || SelectedPoints.Count == 0)
             return false;
         var doomed = _points.ToList();
         _points.Clear();
@@ -800,7 +857,7 @@ public sealed class PatternEditor
     {
         foreach (var start in _pointStarts)
         {
-            if (Doc.FindPiece(start.PieceId) is not { } piece || piece.SegmentId != null || start.Index >= piece.PointCount)
+            if (Doc.FindPiece(start.PieceId) is not { } piece || !CanEditPoint(piece) || start.Index >= piece.PointCount)
                 continue;
             var point = piece.PointAt(start.Index);
             point.Position = transform(start.World) - piece.Origin;
@@ -885,13 +942,29 @@ public sealed class PatternEditor
     }
 
     /// <summary>Moves the pieces being dragged; Shift snaps the selection's reference point to the grid.</summary>
+    private IEnumerable<PatternPiece> MoveTargetPieces()
+    {
+        if (_workspace.SelectedSegment is { } segment)
+        {
+            if (_workspace.SegmentTopologyMatches(segment.Id) && Doc.FindPiece(segment.PrototypePieceId) is { } prototype)
+                yield return prototype;
+            yield break;
+        }
+        foreach (var piece in _workspace.SelectedPieceObjects())
+        {
+            if (piece.SegmentId == null)
+                yield return piece;
+        }
+    }
+
+    /// <summary>Moves the pieces being dragged; Shift snaps the selection's reference point to the grid.</summary>
     private void MovePieces(Vector2 world)
     {
         if (!_piecesStarted)
         {
             _piecesStarted = true;
             _pieceStarts.Clear();
-            foreach (var piece in _workspace.SelectedPieceObjects())
+            foreach (var piece in MoveTargetPieces())
                 _pieceStarts[piece.Id] = piece.Origin;
             // A single piece lands with its own position on the grid; several with their shared middle.
             _piecesSnapOrigin = _pieceStarts.Count == 1
@@ -899,14 +972,14 @@ public sealed class PatternEditor
                 : PointsCentre() ?? _dragStart;
         }
         var offset = world - _dragStart;
-        // Dragged by an arrow, the pieces keep to that arrow's axis.
+        // Dragged by an arrow, the pieces keep to their axis.
         if (_pointsAxis == 1)
             offset.Y = 0;
         else if (_pointsAxis == 2)
             offset.X = 0;
         if (_constrain)
             offset = SnapMove(_piecesSnapOrigin, offset);
-        foreach (var piece in _workspace.SelectedPieceObjects())
+        foreach (var piece in MoveTargetPieces())
         {
             if (_pieceStarts.TryGetValue(piece.Id, out var start))
                 piece.Origin = start + offset;
@@ -952,6 +1025,9 @@ public sealed class PatternEditor
             return;
         }
 
+        if (_workspace.SelectedSegmentId != null
+            && _tool is not (PatternTool.Select or PatternTool.EditPoints or PatternTool.TransformPoints or PatternTool.Ruler))
+            return;
         switch (_tool)
         {
             case PatternTool.Select:
@@ -967,19 +1043,31 @@ public sealed class PatternEditor
                         Measure();
                         break;
                     }
+                    if (_workspace.SelectedSegmentId != null)
+                    {
+                        var edge = HitPointEditEdge(world, tolerance);
+                        var piece = HitPiece(world) ?? edge?.Piece;
+                        if (piece != null)
+                            _drag = Drag.Pieces;
+                        if (edge is { } clicked && clicked.Piece == piece)
+                            Measure(new EdgeRef(clicked.Piece.Id, clicked.Edge));
+                        else
+                            Measure();
+                        break;
+                    }
                     // An edge is hit a little outside the piece too, so it can be clicked to read its length.
-                    var edge = HitEdge(world, tolerance);
-                    var piece = HitPiece(world) ?? edge?.Piece;
-                    var seam = piece == null || !_workspace.SelectedPieces.Contains(piece.Id) ? HitSeam(world, tolerance) : null;
+                    var regularEdge = HitEdge(world, tolerance);
+                    var regularPiece = HitPiece(world) ?? regularEdge?.Piece;
+                    var seam = regularPiece == null || !_workspace.SelectedPieces.Contains(regularPiece.Id) ? HitSeam(world, tolerance) : null;
                     if (seam != null)
                     {
                         _workspace.SelectSeam(seam.Id);
                     }
-                    else if (piece != null)
+                    else if (regularPiece != null)
                     {
-                        if (!_workspace.SelectedPieces.Contains(piece.Id) || additive)
-                            _workspace.SelectPiece(piece.Id, additive);
-                        if (_workspace.SelectedPieces.Contains(piece.Id))
+                        if (!_workspace.SelectedPieces.Contains(regularPiece.Id) || additive)
+                            _workspace.SelectPiece(regularPiece.Id, additive);
+                        if (regularPiece.SegmentId == null && _workspace.SelectedPieces.Contains(regularPiece.Id))
                             _drag = Drag.Pieces;
                     }
                     else if (HitReference(world) is { } reference)
@@ -993,8 +1081,8 @@ public sealed class PatternEditor
                     {
                         _workspace.ClearSelection();
                     }
-                    if (seam == null && edge is { } clicked && clicked.Piece == piece)
-                        Measure(new EdgeRef(clicked.Piece.Id, clicked.Edge));
+                    if (seam == null && regularEdge is { } clickedEdge && clickedEdge.Piece == regularPiece)
+                        Measure(new EdgeRef(clickedEdge.Piece.Id, clickedEdge.Edge));
                     else
                         Measure();
                     break;
@@ -1024,9 +1112,18 @@ public sealed class PatternEditor
                 break;
             case PatternTool.EditPoints:
                 {
+                    bool segmentMode = _workspace.SelectedSegmentId != null;
                     if (HitPoint(world, tolerance) is { } point)
                     {
-                        _workspace.SelectPoint(point.Piece.Id, point.Index);
+                        if (segmentMode)
+                        {
+                            _points.Clear();
+                            _points.Add((point.Piece.Id, point.Index));
+                        }
+                        else
+                        {
+                            _workspace.SelectPoint(point.Piece.Id, point.Index);
+                        }
                         _drag = Drag.Point;
                         _dragPiece = point.Piece.Id;
                         _dragIndex = point.Index;
@@ -1040,9 +1137,10 @@ public sealed class PatternEditor
                         _dragIndex = control.Edge;
                         Measure(new EdgeRef(control.Piece.Id, control.Edge));
                     }
-                    else if (HitEdge(world, tolerance) is { } edge && edge.Piece.SegmentId == null)
+                    else if (HitPointEditEdge(world, tolerance) is { } edge)
                     {
-                        _workspace.SelectPiece(edge.Piece.Id);
+                        if (!segmentMode)
+                            _workspace.SelectPiece(edge.Piece.Id);
                         _drag = Drag.Bend;
                         _dragPiece = edge.Piece.Id;
                         _dragIndex = edge.Edge;
@@ -1050,13 +1148,14 @@ public sealed class PatternEditor
                     }
                     else if (HitPiece(world) is { } piece)
                     {
-                        if (piece.SegmentId == null)
+                        if (!segmentMode && piece.SegmentId == null)
                             _workspace.SelectPiece(piece.Id);
                         Measure();
                     }
                     else
                     {
-                        _workspace.ClearSelection();
+                        if (!segmentMode)
+                            _workspace.ClearSelection();
                         Measure();
                     }
                     break;
@@ -1321,7 +1420,19 @@ public sealed class PatternEditor
             case Drag.ReferenceScale:
             case Drag.ReferenceRotate:
                 if (_dragMoved)
-                    _workspace.History.Commit();
+                {
+                    if (_workspace.SelectedSegmentId is { } segmentId)
+                    {
+                        if (_workspace.ExecuteSegmentEdit(segmentId, Lang.T("Edit segment"), static (_, _, _) => { }))
+                            _workspace.History.Commit();
+                        else
+                            _workspace.History.Cancel();
+                    }
+                    else
+                    {
+                        _workspace.History.Commit();
+                    }
+                }
                 break;
             case Drag.Ruler:
                 if (!_dragMoved)
@@ -1420,12 +1531,19 @@ public sealed class PatternEditor
             FinishPolygon();
         }
         else if (_tool == PatternTool.EditPoints && HitPoint(world, tolerance) == null
-                 && HitEdge(world, tolerance) is { } edge && edge.Piece.SegmentId == null)
+                 && HitPointEditEdge(world, tolerance) is { } edge)
         {
             if (_workspace.History.InTransaction)
                 _workspace.History.Cancel();
             _drag = Drag.None;
+            bool segmentMode = _workspace.SelectedSegmentId != null;
             _workspace.InsertPoint(edge.Piece.Id, edge.Edge, edge.Closest);
+            if (segmentMode)
+            {
+                _points.Clear();
+                _points.Add((edge.Piece.Id, edge.Edge + 1));
+                Changed?.Invoke();
+            }
         }
         else if ((_tool is PatternTool.Select or PatternTool.EditPoints or PatternTool.TransformPoints)
                  && !_onHandle && HitPoint(world, tolerance) == null)
@@ -1660,6 +1778,7 @@ public sealed class PatternEditor
         var inv = CultureInfo.InvariantCulture;
         var sb = new StringBuilder(4096);
         var selectedSegment = _workspace.SelectedSegment;
+        bool segmentEditable = selectedSegment != null && _workspace.SegmentTopologyMatches(selectedSegment.Id);
         var selectedPoints = SelectedPoints;
         sb.Append("{\"mode\":").Append(_uvMode ? "\"uv\"" : "\"pattern\"");
         sb.Append(",\"tool\":").Append(Q(_tool.ToString()));
@@ -1686,6 +1805,8 @@ public sealed class PatternEditor
                 }
                 var material = Doc.FindMaterial(piece.MaterialId);
                 bool selected = _workspace.SelectedPieces.Contains(piece.Id);
+                bool prototype = selectedSegment != null && piece.SegmentId == selectedSegment.Id && piece.Id == selectedSegment.PrototypePieceId;
+                bool editable = selectedSegment == null ? piece.SegmentId == null : segmentEditable && prototype;
                 bool highlighted = selectedSegment?.IncludesPiece(piece.Id) == true;
                 if (!firstPiece)
                     sb.Append(',');
@@ -1695,7 +1816,9 @@ public sealed class PatternEditor
                 sb.Append(",\"color\":").Append(Q(material?.Color ?? "#C8CED8"));
                 sb.Append(",\"selected\":").Append(selected ? "true" : "false");
                 sb.Append(",\"highlighted\":").Append(highlighted ? "true" : "false");
-                sb.Append(",\"locked\":").Append(piece.SegmentId != null ? "true" : "false");
+                sb.Append(",\"locked\":").Append(piece.SegmentId != null && !editable ? "true" : "false");
+                sb.Append(",\"prototype\":").Append(prototype ? "true" : "false");
+                sb.Append(",\"editable\":").Append(editable ? "true" : "false");
                 sb.Append(",\"active\":").Append(garment.Id == _workspace.ActiveGarmentId ? "true" : "false");
                 sb.Append(",\"outline\":");
                 AppendPoints(sb, outline);
@@ -1716,11 +1839,24 @@ public sealed class PatternEditor
                 var centre = outline.Aggregate(Vector2.Zero, (a, b) => a + b) / outline.Count;
                 sb.Append(inv, $",\"label\":[{centre.X:0.###},{centre.Y:0.###}]");
                 sb.Append(inv, $",\"density\":{layout.TexelDensity(piece, material, textureResolution):0.##}");
+                int selectedPointIndex = -1;
                 if (_workspace.SelectedPoint is { } sp && sp.PieceId == piece.Id)
-                    sb.Append(",\"selectedPoint\":").Append(sp.Index);
+                    selectedPointIndex = sp.Index;
+                else if (selectedSegment != null && _tool == PatternTool.EditPoints)
+                {
+                    foreach (var selectedPoint in selectedPoints)
+                    {
+                        if (selectedPoint.PieceId != piece.Id)
+                            continue;
+                        selectedPointIndex = selectedPoint.Index;
+                        break;
+                    }
+                }
+                if (selectedPointIndex >= 0)
+                    sb.Append(",\"selectedPoint\":").Append(selectedPointIndex);
                 if (!_uvMode && _tool == PatternTool.TransformPoints && selectedPoints.Any(p => p.PieceId == piece.Id))
                     sb.Append(",\"selectedPoints\":[").AppendJoin(',', selectedPoints.Where(p => p.PieceId == piece.Id).Select(p => p.Index)).Append(']');
-                if (!_uvMode && selected && piece.SegmentId == null && _tool == PatternTool.EditPoints)
+                if (!_uvMode && editable && (selected || prototype) && _tool == PatternTool.EditPoints)
                 {
                     sb.Append(",\"controls\":[");
                     bool firstControl = true;

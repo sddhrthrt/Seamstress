@@ -13,3 +13,8 @@
 - **Goal:** expose segments in `App.layers()` and render/select them in `LayersPanel.qml`.
 - **Artifacts:** per-garment collapsible Segments row, segment rows with prototype/instance ids, segment selection API, piece lock indicators, and smoke assertions for payload, collapse, selection, and highlighting.
 - **Verification:** `./build.sh run --smoke /tmp/seamstress-segment-smoke` passed, including all segment layers assertions.
+
+## Step 4 – Pattern editor integration (Status: ✅ Complete)
+- **Scope:** keep segment selection separate from piece selection, and route geometry edits through the segment prototype.
+- **Artifacts:** prototype-only point editing, transforms, curve edits, point insertion/deletion with instance propagation; linked pieces are read-only outside segment mode and all instances stay highlighted.
+- **Verification:** `./build.sh run --smoke /tmp/seamstress-segment-editor` passed, including propagation, undo/redo, and independent-edit lock assertions.

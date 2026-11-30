@@ -304,7 +304,7 @@ Pane {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         text: row.modelData.name
-                        font.bold: row.modelData.kind === "garment" || row.modelData.kind === "segment-root"
+                        font.bold: row.modelData.kind === "garment" || row.modelData.kind === "segment-root" || row.modelData.prototype === true
                         opacity: row.modelData.visible ? 1 : 0.45
                     }
                     TextField {
