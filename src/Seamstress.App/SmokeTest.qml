@@ -149,9 +149,30 @@ QtObject {
         check("segment collapse hides its children", JSON.parse(App.layers()).every(r => r.kind !== "segment"))
         App.setSegmentsExpanded(rows.find(r => r.kind === "garment").id, true)
         const selectionRows = () => JSON.parse(App.layers())
-        check("segment selection highlights every instance", App.selectSegment(segmentId)
+        const segmentSelected = App.selectSegment(segmentId)
+        const highlightedRows = selectionRows().filter(r => r.kind === "piece" && r.segmentId === segmentId)
+        const highlightedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+        check("segment selection highlights children without selecting them", segmentSelected
               && selectionRows().find(r => r.kind === "segment" && r.id === segmentId).selected
-              && selectionRows().filter(r => r.kind === "piece" && r.segmentId === segmentId).every(r => r.selected))
+              && highlightedRows.length === segmentRow.instanceIds.length
+              && highlightedRows.every(r => r.highlighted && !r.selected)
+              && highlightedScene.length === segmentRow.instanceIds.length
+              && highlightedScene.every(p => p.highlighted && !p.selected && p.locked))
+        const prototype = scene().pieces.find(p => p.id === segmentRow.prototypePieceId)
+        const originalPoints = prototype.points.join(",")
+        App.tool = "EditPoints"
+        App.pointerDown(prototype.points[0], prototype.points[1], 1, false)
+        App.pointerMove(prototype.points[0] + 8, prototype.points[1], 1)
+        App.pointerUp(prototype.points[0] + 8, prototype.points[1])
+        const pointsAfterEditAttempt = scene().pieces.find(p => p.id === segmentRow.prototypePieceId).points.join(",")
+        const rowsAfterEditAttempt = selectionRows()
+        check("segment member cannot be point-edited individually", pointsAfterEditAttempt === originalPoints
+              && rowsAfterEditAttempt.find(r => r.kind === "segment" && r.id === segmentId).selected
+              && rowsAfterEditAttempt.filter(r => r.kind === "piece" && r.segmentId === segmentId).every(r => r.highlighted && !r.selected))
+        App.tool = "Select"
+        App.undo()
+        check("smoke segment setup undoes cleanly", JSON.parse(App.layers()).every(r => r.kind !== "segment")
+              && scene().pieces.every(p => !p.locked))
         rows = JSON.parse(App.layers())
         App.selectLayer(rows.find(r => r.kind === "garment").id, false)
         App.rename(rows[0].id, "Test Garment")
@@ -252,8 +273,14 @@ QtObject {
         const createdSegment = segmentRows.find(r => r.kind === "segment" && r.selected && !existingSegmentIds.includes(r.id))
         const linkedSegmentPieces = segmentRows.filter(r => r.kind === "piece" && createdSegment && r.segmentId === createdSegment.id)
         check("2D context action creates and selects a segment", createdSegment !== undefined
-              && linkedSegmentPieces.length > 0 && linkedSegmentPieces.every(r => r.selected))
+              && linkedSegmentPieces.length > 0 && linkedSegmentPieces.every(r => r.highlighted && !r.selected))
         contextMenu.close()
+        if (createdSegment) {
+            App.undo()
+            App.selectLayer(createdSegment.prototypePieceId, false)
+        }
+        check("undoing context conversion restores a piece", createdSegment !== undefined
+              && selection().kind === "pieces" && JSON.parse(App.layers()).every(r => r.kind !== "segment"))
 
         // Normals: shown in the 3D view, inverted from Properties as one undo step.
         viewport.showNormals = true
@@ -452,7 +479,7 @@ QtObject {
         const linkedRows = finalRows.filter(r => r.kind === "piece" && r.segmentId === finalSegmentId)
         check("smoke leaves one selected segment", finalSegmentSelected
               && finalRows.some(r => r.kind === "segment" && r.id === finalSegmentId && r.selected)
-              && linkedRows.length === 1 && linkedRows[0].selected && linkedRows[0].locked)
+              && linkedRows.length === 1 && linkedRows[0].highlighted && !linkedRows[0].selected && linkedRows[0].locked)
         App.log(failures === 0 ? "smoke test passed" : "smoke test FAILED: " + failures)
     }
 }

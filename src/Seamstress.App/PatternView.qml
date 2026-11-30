@@ -302,8 +302,9 @@ Item {
                 traceShape(ctx, p.outline, p.holes)
                 ctx.fillStyle = withAlpha(p.color, p.active ? (root.uv ? 0.5 : 0.62) : 0.28)
                 ctx.fill()
-                ctx.lineWidth = p.selected ? 2.5 : 1.3
-                ctx.strokeStyle = p.selected ? root.accent : (p.active ? App.themeEdgeActive : App.themeEdgeIdle)
+                const highlighted = p.selected || p.highlighted
+                ctx.lineWidth = highlighted ? 2.5 : 1.3
+                ctx.strokeStyle = highlighted ? root.accent : (p.active ? App.themeEdgeActive : App.themeEdgeIdle)
                 ctx.stroke()
             }
 
@@ -339,7 +340,7 @@ Item {
             }
 
             for (const p of s.pieces) {
-                if (showPoints || p.selected) {
+                if (!p.locked && (showPoints || p.selected)) {
                     for (let i = 0; i < p.points.length; i += 2) {
                         const chosen = p.selectedPoint === i / 2 || (p.selectedPoints !== undefined && p.selectedPoints.indexOf(i / 2) >= 0)
                         const r = chosen ? 5 : 3.5
@@ -350,7 +351,7 @@ Item {
                         ctx.strokeRect(root.sx(p.points[i]) - r, root.sy(p.points[i + 1]) - r, 2 * r, 2 * r)
                     }
                 }
-                if (p.controls) {
+                if (!p.locked && p.controls) {
                     for (const c of p.controls) {
                         ctx.strokeStyle = App.themeAnnotationDeep
                         ctx.lineWidth = 1
@@ -362,7 +363,7 @@ Item {
                     }
                 }
                 ctx.fillStyle = p.active ? App.themeLabelActive : App.themeLabelDim
-                ctx.font = (p.selected ? "bold " : "") + "12px sans-serif"
+                ctx.font = (p.selected || p.highlighted ? "bold " : "") + "12px sans-serif"
                 ctx.textAlign = "center"
                 const label = root.uv ? p.name + "  ·  " + (App.imperial ? (p.density * 2.54).toFixed(1) + " px/in" : p.density.toFixed(1) + " px/cm") : p.name
                 ctx.fillText(label, root.sx(p.label[0]), root.sy(p.label[1]) + 4)

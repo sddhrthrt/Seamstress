@@ -239,6 +239,8 @@ public sealed class Workspace
 
     public void SelectPoint(string pieceId, int index)
     {
+        if (Document.FindPiece(pieceId)?.SegmentId != null)
+            return;
         ClearSelectionState();
         SelectedPieces.Add(pieceId);
         SelectedPoint = (pieceId, index);
@@ -506,13 +508,8 @@ public sealed class Workspace
         var segment = Document.FindSegment(segmentId);
         if (segment == null)
             return false;
-        SelectedSeamId = null;
-        SelectedPoint = null;
-        SelectedLayerId = null;
-        SelectedReferenceId = null;
-        SelectedColliderId = null;
+        ClearSelectionState();
         SelectedSegmentId = segmentId;
-        SyncSegmentSelection();
         ActiveGarmentId = Document.GarmentOfPiece(segment.PrototypePieceId)?.Id ?? ActiveGarmentId;
         SelectionChanged?.Invoke();
         return true;
@@ -536,9 +533,7 @@ public sealed class Workspace
         });
         if (created == null)
             return null;
-        SelectedSegmentId = created.Id;
-        SyncSegmentSelection();
-        SelectionChanged?.Invoke();
+        SelectSegment(created.Id);
         return Document.FindSegment(created.Id);
     }
 
@@ -556,7 +551,6 @@ public sealed class Workspace
             return false;
         if (SelectedSegmentId != null && Document.FindSegment(SelectedSegmentId) == null)
             SelectedSegmentId = null;
-        SyncSegmentSelection();
         SelectionChanged?.Invoke();
         return true;
     }
@@ -597,31 +591,6 @@ public sealed class Workspace
         return modified;
     }
 
-    private bool SyncSegmentSelection()
-    {
-        if (SelectedSegmentId == null)
-            return false;
-        var segment = Document.FindSegment(SelectedSegmentId);
-        if (segment == null)
-        {
-            SelectedSegmentId = null;
-            SelectedPieces.Clear();
-            return true;
-        }
-        var ids = Document.SegmentInstances(segment.Id).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-        if (ids.Count == 0)
-        {
-            SelectedSegmentId = null;
-            SelectedPieces.Clear();
-            return true;
-        }
-        if (ids.SetEquals(SelectedPieces))
-            return false;
-        SelectedPieces.Clear();
-        foreach (var id in ids)
-            SelectedPieces.Add(id);
-        return true;
-    }
 
     private static PatternSegment? ConvertPiecesToSegment(Document doc, List<string> ids, string? prototypePieceId, string? requestedName)
     {
@@ -769,8 +738,6 @@ public sealed class Workspace
             SelectedSegmentId = null;
             changed = true;
         }
-        if (SelectedSegmentId != null && SyncSegmentSelection())
-            changed = true;
         if (Document.FindGarment(ActiveGarmentId) == null)
         {
             ActiveGarmentId = Document.Garments.FirstOrDefault()?.Id;
@@ -2364,11 +2331,13 @@ public sealed class Workspace
     /// <summary>Splits an edge by inserting a new outline point at the given local position.</summary>
     public void InsertPoint(string pieceId, int edge, Vector2 localPosition)
     {
+        if (Document.FindPiece(pieceId) is not { SegmentId: null } target || edge < 0 || edge >= target.EdgeCount)
+            return;
         History.Execute(Lang.T("Add point"), doc =>
         {
             var garment = doc.GarmentOfPiece(pieceId);
             var piece = garment?.FindPiece(pieceId);
-            if (garment == null || piece == null || edge < 0 || edge >= piece.EdgeCount)
+            if (garment == null || piece == null || piece.SegmentId != null || edge < 0 || edge >= piece.EdgeCount)
                 return;
             var (loop, start) = piece.LoopOf(edge);
             loop[edge - start].Curve = null;
@@ -2391,12 +2360,13 @@ public sealed class Workspace
     public void DeletePoint(string pieceId, int index)
     {
         var target = Document.FindPiece(pieceId);
-        if (target == null || index < 0 || index >= target.PointCount || (!target.InHole(index) && target.Points.Count <= 3))
+        if (target == null || target.SegmentId != null || index < 0 || index >= target.PointCount || (!target.InHole(index) && target.Points.Count <= 3))
             return;
         History.Execute(target.InHole(index) && target.LoopOf(index).Loop.Count <= 3 ? Lang.T("Delete hole") : Lang.T("Delete point"), doc =>
         {
-            var garment = doc.GarmentOfPiece(pieceId)!;
-            RemovePoints(garment, garment.FindPiece(pieceId)!, new[] { index });
+            var garment = doc.GarmentOfPiece(pieceId);
+            if (garment?.FindPiece(pieceId) is { SegmentId: null } piece)
+                RemovePoints(garment, piece, new[] { index });
         });
         SelectedPoint = null;
         SelectionChanged?.Invoke();
@@ -2408,14 +2378,15 @@ public sealed class Workspace
     /// </summary>
     public void DeletePoints(IReadOnlyCollection<(string PieceId, int Index)> points)
     {
-        if (points.Count == 0)
+        var editable = points.Where(p => Document.FindPiece(p.PieceId) is { SegmentId: null }).ToList();
+        if (editable.Count == 0)
             return;
-        History.Execute(points.Count == 1 ? Lang.T("Delete point") : Lang.T("Delete points"), doc =>
+        History.Execute(editable.Count == 1 ? Lang.T("Delete point") : Lang.T("Delete points"), doc =>
         {
-            foreach (var group in points.GroupBy(p => p.PieceId))
+            foreach (var group in editable.GroupBy(p => p.PieceId))
             {
                 var garment = doc.GarmentOfPiece(group.Key);
-                if (garment?.FindPiece(group.Key) is { } piece)
+                if (garment?.FindPiece(group.Key) is { SegmentId: null } piece)
                     RemovePoints(garment, piece, group.Select(p => p.Index).ToList());
             }
         });

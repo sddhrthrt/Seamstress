@@ -18,6 +18,7 @@ public partial class AppController
     public string Layers()
     {
         var doc = _workspace.Document;
+        var selectedSegment = _workspace.SelectedSegment;
         var sb = new StringBuilder("[");
         bool first = true;
         void Row(string id, string kind, string name, int depth, bool visible, bool expanded, bool selected, bool hasChildren, string extra)
@@ -80,7 +81,7 @@ public partial class AppController
                         continue;
                     var material = doc.FindMaterial(piece.MaterialId);
                     Row(piece.Id, "piece", piece.Name, depth, piece.Visible, false, _workspace.SelectedPieces.Contains(piece.Id), false,
-                        $",\"garment\":{Q(garment.Id)},\"groupId\":{Q(piece.GroupId)},\"color\":{Q(material?.Color ?? "#C8CED8")},\"segmentId\":{Q(piece.SegmentId)},\"locked\":{B(piece.SegmentId != null)}");
+                        $",\"garment\":{Q(garment.Id)},\"groupId\":{Q(piece.GroupId)},\"color\":{Q(material?.Color ?? "#C8CED8")},\"segmentId\":{Q(piece.SegmentId)},\"locked\":{B(piece.SegmentId != null)},\"highlighted\":{B(selectedSegment?.IncludesPiece(piece.Id) == true)}");
                 }
             }
             Children(null, 1);

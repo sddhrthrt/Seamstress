@@ -126,7 +126,7 @@ Pane {
                     dragProxy.y = p.y
                 }
                 color: row.dropZone === "into" ? Qt.alpha(palette.highlight, 0.7)
-                     : (modelData.selected ? Qt.alpha(palette.highlight, 0.45)
+                     : ((modelData.selected || modelData.highlighted) ? Qt.alpha(palette.highlight, 0.45)
                      : (modelData.kind === "garment" && modelData.active ? Qt.alpha(palette.highlight, 0.14) : "transparent"))
 
                 // A copy of the row that follows the cursor during a drag; kept in the window overlay so the
@@ -461,7 +461,7 @@ Pane {
             Button {
                 text: tr("Delete")
                 Layout.fillWidth: true
-                enabled: root.rows.some(r => r.selected) || root.selectedForm !== null
+                enabled: root.rows.some(r => r.selected && r.kind !== "segment") || root.selectedForm !== null
                 onClicked: root.selectedForm !== null ? App.deleteCollisionForm(root.selectedForm.id) : App.deleteSelection()
             }
         }
