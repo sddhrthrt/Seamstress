@@ -485,11 +485,11 @@ public sealed class PatternPiece
     public bool InHole(int index) => index >= Points.Count;
 
     public IEnumerable<PatternPoint> AllPoints() => Holes.Aggregate((IEnumerable<PatternPoint>)Points, (all, hole) => all.Concat(hole));
+    /// <summary>Copies outline and hole geometry without changing the piece's placement or other properties.</summary>
     public void CopyGeometryFrom(PatternPiece source)
     {
         if (source == null)
             throw new ArgumentNullException(nameof(source));
-        Origin = source.Origin;
         Points = source.Points.Select(p => p.Clone()).ToList();
         Holes = source.Holes.Select(h => h.Select(p => p.Clone()).ToList()).ToList();
     }

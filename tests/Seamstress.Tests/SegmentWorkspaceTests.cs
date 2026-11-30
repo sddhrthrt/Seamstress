@@ -60,16 +60,22 @@ public class SegmentWorkspaceTests
         var segmentRecord = ws.Document.FindSegment(segment.Id)!;
         var prototypeId = segmentRecord.PrototypePieceId;
         var instanceId = ids.First(id => id != prototypeId);
-        var before = ws.Document.FindPiece(instanceId)!.Points[0].Position;
+        var prototype = ws.Document.FindPiece(prototypeId)!;
+        var instance = ws.Document.FindPiece(instanceId)!;
+        prototype.Origin = new Vector2(12, 7);
+        instance.Origin = new Vector2(-4, 13);
+        var prototypeOrigin = prototype.Origin;
+        var instanceOrigin = instance.Origin;
+        var before = instance.Points[0].Position;
 
-        bool edited = ws.ExecuteSegmentEdit(segment.Id, "Offset prototype", (doc, _, prototype) =>
+        bool edited = ws.ExecuteSegmentEdit(segment.Id, "Offset prototype", (doc, _, source) =>
         {
-            prototype.Points[0].Position += new Vector2(5, 0);
+            source.Points[0].Position += new Vector2(5, 0);
         });
 
         Assert.True(edited);
-        var prototype = ws.Document.FindPiece(prototypeId)!;
-        var instance = ws.Document.FindPiece(instanceId)!;
+        Assert.Equal(prototypeOrigin, prototype.Origin);
+        Assert.Equal(instanceOrigin, instance.Origin);
         Assert.Equal(prototype.Points[0].Position, instance.Points[0].Position);
         Assert.Null(instance.Drape);
         Assert.Empty(instance.Pins);

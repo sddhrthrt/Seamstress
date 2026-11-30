@@ -1820,6 +1820,7 @@ public sealed class PatternEditor
                 sb.Append(",\"prototype\":").Append(prototype ? "true" : "false");
                 sb.Append(",\"editable\":").Append(editable ? "true" : "false");
                 sb.Append(",\"active\":").Append(garment.Id == _workspace.ActiveGarmentId ? "true" : "false");
+                sb.Append(inv, $",\"origin\":[{piece.Origin.X:0.###},{piece.Origin.Y:0.###}]");
                 sb.Append(",\"outline\":");
                 AppendPoints(sb, outline);
                 var holes = Outline.FlattenHoles(piece);

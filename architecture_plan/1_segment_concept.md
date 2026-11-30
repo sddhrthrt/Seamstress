@@ -34,16 +34,16 @@
 ### 3. Editing Pipeline (Prototype-as-piece)
 - **Editing target**: when `SelectedSegmentId != null`, Pattern view operates on the prototype piece (tracked via `PatternSegment.PrototypePieceId`).
 - **Propagation contract**:
-  1. Pattern editor applies point changes to the prototype only (so existing gizmo logic keeps working).
-  2. After a history step completes, `Workspace` copies the prototype's geometry (points, holes, origin) into every instance piece listed by the segment, skipping properties outside "geometry-only" scope.
-  3. Each propagated piece triggers the same housekeeping as direct edits (`ClearDrape`, `ClearPins`, seam sanity checks).
+  1. Pattern editor applies geometry changes to the prototype only.
+  2. `PatternPiece.CopyGeometryFrom` copies `Points` and `Holes` (positions, curve handles, and topology) to each instance; each piece retains its own `Origin`/placement.
+  3. Drape caches and pins are reset on the prototype and instances. Seam records are not copied; operations that change edge indices update each instance's seam references separately.
 - **Lock UX**: pieces tied to a segment advertise a small lock glyph in Layers panel and Pattern view selection overlays. Attempting to edit them outside segment mode shows a toast "Unlock from segment to edit independently"; the action is routed to `Workspace.DetachFromSegment(pieceId)` if confirmed.
 
 ### 4. History & Undo
 - Introduce helper `Workspace.ExecuteSegmentEdit(segmentId, action)` that:
   - Wraps a `History.Execute` call naming the segment.
-  - Runs `action(Document doc, PatternSegment segment)` to mutate the prototype geometry.
-  - After `action`, re-applies geometry to each instance in the same history step.
+  - Runs `action(Document doc, PatternSegment segment, PatternPiece prototype)` to mutate the prototype geometry.
+  - Re-applies geometry to each instance in the same history step.
 - Ensure cloned documents carry segment collections (update `Document.Clone`, `Garment.Clone`, `PatternPiece.Clone`).
 - Add sanitization to `Workspace.Sanitize()` removing segment ids whose prototype/instances were deleted via undo.
 
@@ -79,9 +79,9 @@
 | Prototype piece deleted or undo’d while segment still referenced | Sanitize segments after every history change; auto-promote another instance as prototype or dissolve segment with warning. |
 | Partial propagation leaves seams inconsistent | Segment propagation must call existing seam-maintenance helpers (e.g. re-run `Outline.Bounds`, `ClearDrape`). Add unit tests asserting that seams referencing instance edges survive propagation. |
 | Pattern editor accidentally edits non-prototype while in segment mode | Pattern view should make non-prototype instances read-only overlays (hit-testing disabled) and visually differentiate the prototype (bold outline). |
-| Performance hit when segments have many instances | Propagation copies only geometry arrays (points/holes/origin). If needed, throttle to dirty instances (track hash of last applied geometry). |
+| Performance hit when segments have many instances | Propagation copies only outline and hole point data; each instance keeps its placement. If needed, throttle to dirty instances (track hash of last applied geometry). |
 
 ## Next Steps
 - Validate the scaffolding plan with a spike test (`Workspace` unit test) once model helpers are in place.
 - After serialization lands, update smoke tests to cover selecting a segment row and ensuring all instances highlight.
-- Future extension: allow non-prototype instances to override placement/physics independently while still inheriting outline geometry (requires additional field-level granularity).
+- Future extension: allow non-prototype instances to override physics and other metadata while still inheriting outline geometry; placement is already instance-local.

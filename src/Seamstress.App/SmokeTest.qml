@@ -21,6 +21,11 @@ QtObject {
 
     function scene() { return JSON.parse(App.patternScene()) }
     function selection() { return JSON.parse(App.selection()) }
+    function localPoints(piece) { return piece.points.map((value, index) => value - piece.origin[index % 2]) }
+    function sameLocalShape(a, b) {
+        const ap = localPoints(a), bp = localPoints(b)
+        return ap.length === bp.length && ap.every((value, index) => Math.abs(value - bp[index]) < 0.01)
+    }
 
     function run() {
         App.log("smoke test")
@@ -164,9 +169,11 @@ QtObject {
               && highlightedScene.every(p => p.highlighted && !p.selected && p.prototype === (p.id === segmentRow.prototypePieceId)
                                              && p.editable === p.prototype))
         const prototype = scene().pieces.find(p => p.id === segmentRow.prototypePieceId)
-        const geometryBefore = {}
-        for (const piece of highlightedScene)
-            geometryBefore[piece.id] = piece.points.join(",")
+        const geometryBefore = {}, originsBefore = {}
+        for (const piece of highlightedScene) {
+            geometryBefore[piece.id] = localPoints(piece).join(",")
+            originsBefore[piece.id] = piece.origin.join(",")
+        }
         App.tool = "EditPoints"
         App.pointerDown(prototype.points[0], prototype.points[1], 1, false)
         App.pointerMove(prototype.points[0] + 8, prototype.points[1], 1)
@@ -174,19 +181,21 @@ QtObject {
         const geometryAfter = {}
         const editedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
         for (const piece of editedScene)
-            geometryAfter[piece.id] = piece.points.join(",")
+            geometryAfter[piece.id] = localPoints(piece).join(",")
         const editedPrototype = editedScene.find(p => p.id === segmentRow.prototypePieceId)
         const rowsAfterEdit = selectionRows()
-        check("segment point edit propagates without selecting pieces", editedPrototype.points.join(",") !== geometryBefore[prototype.id]
-              && editedScene.every(p => p.points.join(",") === editedPrototype.points.join(","))
+        check("segment point edit propagates without moving children", localPoints(editedPrototype).join(",") !== geometryBefore[prototype.id]
+              && editedScene.every(p => sameLocalShape(p, editedPrototype) && p.origin.join(",") === originsBefore[p.id])
               && rowsAfterEdit.find(r => r.kind === "segment" && r.id === segmentId).selected
               && rowsAfterEdit.filter(r => r.kind === "piece" && r.segmentId === segmentId).every(r => r.highlighted && !r.selected))
         App.undo()
         const restoredScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
-        check("undo restores every segment instance", restoredScene.every(p => p.points.join(",") === geometryBefore[p.id]))
+        check("undo restores every segment instance", restoredScene.every(p => localPoints(p).join(",") === geometryBefore[p.id]
+              && p.origin.join(",") === originsBefore[p.id]))
         App.redo()
         const redoneScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
-        check("redo reapplies geometry to every segment instance", redoneScene.every(p => p.points.join(",") === geometryAfter[p.id]))
+        check("redo reapplies geometry without moving children", redoneScene.every(p => localPoints(p).join(",") === geometryAfter[p.id]
+              && p.origin.join(",") === originsBefore[p.id]))
         App.undo()
         App.tool = "TransformPoints"
         App.pointerDown(prototype.points[0], prototype.points[1], 1, false)
@@ -194,12 +203,11 @@ QtObject {
         App.pointerUp(prototype.points[0] + 8, prototype.points[1])
         const transformedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
         const transformedPrototype = transformedScene.find(p => p.id === segmentRow.prototypePieceId)
-        check("transform point edit propagates to segment instances", transformedPrototype.points.join(",") !== geometryBefore[prototype.id]
-              && transformedScene.every(p => p.points.join(",") === transformedPrototype.points.join(",")))
+        check("transform point edit propagates to segment instances", localPoints(transformedPrototype).join(",") !== geometryBefore[prototype.id]
+              && transformedScene.every(p => sameLocalShape(p, transformedPrototype) && p.origin.join(",") === originsBefore[p.id]))
         App.undo()
         check("undo restores transformed segment geometry", scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
-              .every(p => p.points.join(",") === geometryBefore[p.id]))
-        App.tool = "Select"
+              .every(p => localPoints(p).join(",") === geometryBefore[p.id] && p.origin.join(",") === originsBefore[p.id]))
         App.tool = "EditPoints"
         const segmentPrototype = scene().pieces.find(p => p.id === segmentRow.prototypePieceId)
         const segmentEdgeX = (segmentPrototype.points[0] + segmentPrototype.points[2]) / 2
@@ -208,10 +216,10 @@ QtObject {
         const insertedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
         const insertedPrototype = insertedScene.find(p => p.id === segmentRow.prototypePieceId)
         check("segment point insertion propagates", insertedPrototype.points.length === segmentPrototype.points.length + 2
-              && insertedScene.every(p => p.points.join(",") === insertedPrototype.points.join(",")))
+              && insertedScene.every(p => sameLocalShape(p, insertedPrototype) && p.origin.join(",") === originsBefore[p.id]))
         App.undo()
         check("undo removes the point from every segment instance", scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
-              .every(p => p.points.join(",") === geometryBefore[p.id]))
+              .every(p => localPoints(p).join(",") === geometryBefore[p.id] && p.origin.join(",") === originsBefore[p.id]))
         App.tool = "Select"
         App.tool = "EditPoints"
         const deletePrototype = scene().pieces.find(p => p.id === segmentRow.prototypePieceId)
@@ -221,19 +229,21 @@ QtObject {
         const deletedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
         const deletedPrototype = deletedScene.find(p => p.id === segmentRow.prototypePieceId)
         check("segment point deletion propagates", deletedPrototype.points.length === deletePrototype.points.length - 2
-              && deletedScene.every(p => p.points.join(",") === deletedPrototype.points.join(",")))
+              && deletedScene.every(p => sameLocalShape(p, deletedPrototype) && p.origin.join(",") === originsBefore[p.id]))
         App.undo()
         check("undo restores deleted segment points", scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
-              .every(p => p.points.join(",") === geometryBefore[p.id]))
+              .every(p => localPoints(p).join(",") === geometryBefore[p.id] && p.origin.join(",") === originsBefore[p.id]))
         App.tool = "Select"
         App.selectLayer(prototype.id, false)
-        const independentBefore = scene().pieces.find(p => p.id === prototype.id).points.join(",")
+        const independentBefore = localPoints(scene().pieces.find(p => p.id === prototype.id)).join(",")
         App.tool = "EditPoints"
         App.pointerDown(prototype.points[0], prototype.points[1], 1, false)
         App.pointerMove(prototype.points[0] + 8, prototype.points[1], 1)
         App.pointerUp(prototype.points[0] + 8, prototype.points[1])
         const independentRows = selectionRows()
-        check("linked piece stays read-only outside segment mode", scene().pieces.find(p => p.id === prototype.id).points.join(",") === independentBefore
+        const independentPiece = scene().pieces.find(p => p.id === prototype.id)
+        check("linked piece stays read-only outside segment mode", localPoints(independentPiece).join(",") === independentBefore
+              && independentPiece.origin.join(",") === originsBefore[prototype.id]
               && independentRows.find(r => r.kind === "piece" && r.id === prototype.id).selected
               && independentRows.find(r => r.kind === "piece" && r.id === prototype.id).locked)
         App.tool = "Select"
