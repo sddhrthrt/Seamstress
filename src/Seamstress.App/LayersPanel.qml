@@ -480,6 +480,11 @@ Pane {
         MenuItem { text: tr("Duplicate"); enabled: root.menuKind === "piece"; onTriggered: App.duplicate() }
         MenuSeparator {}
         MenuItem { text: tr("Group Selected Pieces"); enabled: root.menuKind === "piece"; onTriggered: App.groupSelection() }
+        MenuItem {
+            text: tr("Convert selection to segment")
+            enabled: root.menuKind === "piece"
+            onTriggered: App.convertSelectedPiecesToSegment()
+        }
         MenuItem { text: tr("Ungroup"); enabled: root.menuKind === "group"; onTriggered: App.ungroup(root.menuId) }
         Menu {
             id: moveMenu
