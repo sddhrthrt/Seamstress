@@ -62,7 +62,7 @@
     <section aria-labelledby="expected">
       <h2 id="expected">Expected behavior</h2>
       <ul>
-        <li><strong>Create a segment:</strong> users can convert a selection of pieces into a segment from the Layers/context actions. The resulting pieces are linked, and one is designated as the prototype. The current plan does not specify how the prototype is chosen when several pieces are selected.</li>
+        <li><strong>Create a segment:</strong> “Convert selection to segment” is available only when exactly one piece is selected; with no selection or multiple pieces selected, the action is unavailable. The selected piece becomes the segment’s prototype, so creation has no prototype-choice ambiguity. Other linked pieces are instances of that prototype.</li>
         <li><strong>Find and select it:</strong> each garment has a collapsible Segments section in Layers. Selecting a segment highlights all its instances, even though those pieces remain in their normal groups.</li>
         <li><strong>Edit once:</strong> while a segment is selected, Pattern view edits the prototype. Each completed edit copies its points, holes, and origin to the other instances. Non-prototype instances are visible as linked pieces but cannot be directly edited in this mode.</li>
         <li><strong>Keep the garment usable:</strong> propagation updates the affected pieces' dependent drape and pin state and runs the same seam-related maintenance used for direct geometry edits. An edit and its propagation form one undo/redo step: undo restores the prior geometry for the prototype and all instances together.</li>
