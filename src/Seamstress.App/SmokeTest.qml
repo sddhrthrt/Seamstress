@@ -429,6 +429,16 @@ QtObject {
         check("garment inflation set", JSON.parse(App.selection()).garment.inflation === 50)
         App.setGarmentInflation(0)
         check("garment inflation cleared", JSON.parse(App.selection()).garment.inflation === 0)
+        const finalPiece = JSON.parse(App.layers()).find(r => r.kind === "piece")
+        if (finalPiece)
+            App.selectLayer(finalPiece.id, false)
+        const finalSegmentId = finalPiece ? App.convertSelectedPiecesToSegment() : ""
+        const finalSegmentSelected = App.selectSegment(finalSegmentId)
+        const finalRows = JSON.parse(App.layers())
+        const linkedRows = finalRows.filter(r => r.kind === "piece" && r.segmentId === finalSegmentId)
+        check("smoke leaves one selected segment", finalSegmentSelected
+              && finalRows.some(r => r.kind === "segment" && r.id === finalSegmentId && r.selected)
+              && linkedRows.length === 1 && linkedRows[0].selected && linkedRows[0].locked)
         App.log(failures === 0 ? "smoke test passed" : "smoke test FAILED: " + failures)
     }
 }
