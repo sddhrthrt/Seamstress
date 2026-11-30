@@ -525,12 +525,75 @@ public sealed class EdgeRef
     public bool Matches(string pieceId, int edge) => PieceId == pieceId && Edge == edge;
 }
 
-/// <summary>Sews edge <see cref="A"/> to edge <see cref="B"/>.</summary>
+/// <summary>
+/// A run of consecutive edges on one piece, on the same outline or hole. Seams sew one chain to another as a
+/// single continuous edge.
+/// </summary>
+public sealed class EdgeChain
+{
+    public string PieceId { get; set; } = "";
+    public List<int> Edges { get; set; } = new();
+
+    public EdgeChain() { }
+
+    public EdgeChain(string pieceId, IEnumerable<int> edges)
+    {
+        PieceId = pieceId;
+        Edges = edges.ToList();
+    }
+
+    public static EdgeChain Single(EdgeRef edge) => new(edge.PieceId, new[] { edge.Edge });
+    public static EdgeChain Single(string pieceId, int edge) => new(pieceId, new[] { edge });
+
+    public int Count => Edges.Count;
+    public bool Includes(int edge) => Edges.Contains(edge);
+
+    /// <summary>The first edge, so a one-edge chain reads like the old single-edge seam.</summary>
+    public int Edge => Edges.Count > 0 ? Edges[0] : -1;
+
+    /// <summary>True for a one-edge chain that names this edge; multi-edge chains never match a single edge.</summary>
+    public bool Matches(string pieceId, int edge) => PieceId == pieceId && Edges.Count == 1 && Edges[0] == edge;
+
+    /// <summary>True when the edges run in order along one outline or hole, without repeats or gaps.</summary>
+    public bool IsContiguous(PatternPiece piece)
+    {
+        if (Edges.Count == 0 || piece == null)
+            return false;
+        var seen = new HashSet<int>();
+        foreach (int edge in Edges)
+        {
+            if (edge < 0 || edge >= piece.EdgeCount || !seen.Add(edge))
+                return false;
+        }
+        int loopStart = piece.LoopOf(Edges[0]).Start;
+        foreach (int edge in Edges)
+        {
+            if (piece.LoopOf(edge).Start != loopStart)
+                return false;
+        }
+        for (int i = 0; i + 1 < Edges.Count; i++)
+        {
+            if (piece.NextPoint(Edges[i]) != Edges[i + 1])
+                return false;
+        }
+        return true;
+    }
+
+    public bool Overlaps(EdgeChain other)
+        => PieceId == other.PieceId && Edges.Any(other.Edges.Contains);
+
+    public bool Matches(EdgeChain other)
+        => PieceId == other.PieceId && Edges.SequenceEqual(other.Edges);
+
+    public EdgeChain Clone() => new(PieceId, Edges);
+}
+
+/// <summary>Sews chain <see cref="A"/> to chain <see cref="B"/> as one continuous edge.</summary>
 public sealed class Seam
 {
     public string Id { get; set; } = Document.NewId();
-    public EdgeRef A { get; set; } = new();
-    public EdgeRef B { get; set; } = new();
+    public EdgeChain A { get; set; } = new();
+    public EdgeChain B { get; set; } = new();
 
     /// <summary>
     /// False sews start-to-end (the natural match for two counter-clockwise outlines facing each other);

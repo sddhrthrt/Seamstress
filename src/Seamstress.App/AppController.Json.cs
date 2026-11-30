@@ -256,11 +256,19 @@ public partial class AppController
             var owner = doc.Garments.First(g => g.Seams.Contains(seam));
             var a = owner.FindPiece(seam.A.PieceId);
             var b = owner.FindPiece(seam.B.PieceId);
+            static string ChainLabel(PatternPiece? piece, EdgeChain chain)
+            {
+                if (piece == null || chain.Edges.Count == 0)
+                    return "?";
+                return chain.Edges.Count == 1
+                    ? $"{piece.Name} · edge {chain.Edges[0] + 1}"
+                    : $"{piece.Name} · {chain.Edges.Count} edges";
+            }
             sb.Append(",\"seam\":{\"id\":").Append(Q(seam.Id)).Append(",\"reversed\":").Append(B(seam.Reversed));
-            sb.Append(",\"a\":").Append(Q(a == null ? "?" : $"{a.Name} · edge {seam.A.Edge + 1}"));
-            sb.Append(",\"b\":").Append(Q(b == null ? "?" : $"{b.Name} · edge {seam.B.Edge + 1}"));
-            sb.Append(",\"lengthA\":").Append(N(a == null ? 0 : Outline.EdgeLength(a, seam.A.Edge)));
-            sb.Append(",\"lengthB\":").Append(N(b == null ? 0 : Outline.EdgeLength(b, seam.B.Edge))).Append('}');
+            sb.Append(",\"a\":").Append(Q(ChainLabel(a, seam.A)));
+            sb.Append(",\"b\":").Append(Q(ChainLabel(b, seam.B)));
+            sb.Append(",\"lengthA\":").Append(N(a == null ? 0 : Outline.ChainLength(a, seam.A.Edges)));
+            sb.Append(",\"lengthB\":").Append(N(b == null ? 0 : Outline.ChainLength(b, seam.B.Edges))).Append('}');
         }
 
         sb.Append(",\"presets\":[").Append(string.Join(",", FabricPhysics.Presets.Select(p => Q(p.Preset)))).Append(']');

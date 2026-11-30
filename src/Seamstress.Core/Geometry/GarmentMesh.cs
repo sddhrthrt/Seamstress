@@ -108,54 +108,92 @@ public static class Mesher
         for (int i = 0; i < pieces.Count; i++)
             pieceIndex[pieces[i].Id] = i;
 
-        // Sewn edges must have the same number of segments so their vertices pair up one to one.
         var edgeOffset = new int[pieces.Count + 1];
         for (int i = 0; i < pieces.Count; i++)
             edgeOffset[i + 1] = edgeOffset[i] + pieces[i].EdgeCount;
         var segments = new int[edgeOffset[^1]];
-        var parent = new int[segments.Length];
+        var minimum = new int[segments.Length];
         for (int i = 0; i < pieces.Count; i++)
         {
             float distance = garment.EffectiveParticleDistance(pieces[i]);
             for (int e = 0; e < pieces[i].EdgeCount; e++)
             {
                 int id = edgeOffset[i] + e;
-                parent[id] = id;
                 float length = Outline.EdgeLength(pieces[i], e);
                 int n = Math.Max(1, (int)MathF.Ceiling(length / distance - 1e-3f));
-                if (Outline.IsCurved(pieces[i], e))
+                bool curved = Outline.IsCurved(pieces[i], e);
+                if (curved)
                     n = Math.Max(n, 3);
                 segments[id] = Math.Min(n, 2000);
+                minimum[id] = curved ? 3 : 1;
             }
         }
 
+        // Resolve every seam into two chains. An edge belongs to one chain only, so each chain can get its own
+        // segment budget without conflicting with another seam.
+        var chains = new List<ChainNode>();
+        var seams = new List<(Seam Seam, int A, int B)>();
+        var claimed = new HashSet<int>();
+        foreach (var seam in garment.Seams)
+        {
+            if (!TryResolveChain(seam.A, pieceIndex, pieces, edgeOffset, out var a)
+                || !TryResolveChain(seam.B, pieceIndex, pieces, edgeOffset, out var b))
+                continue;
+            if (a.GlobalEdges.Intersect(b.GlobalEdges).Any())
+                continue;
+            if (a.GlobalEdges.Any(claimed.Contains) || b.GlobalEdges.Any(claimed.Contains))
+                continue;
+            foreach (int edge in a.GlobalEdges)
+                claimed.Add(edge);
+            foreach (int edge in b.GlobalEdges)
+                claimed.Add(edge);
+            int nodeA = chains.Count;
+            chains.Add(a);
+            int nodeB = chains.Count;
+            chains.Add(b);
+            seams.Add((seam, nodeA, nodeB));
+        }
+
+        // Chains sewn together share one total segment count, so their vertices pair one to one along the whole run.
+        var parent = Enumerable.Range(0, chains.Count).ToArray();
         int Find(int a)
         {
             while (parent[a] != a)
                 a = parent[a] = parent[parent[a]];
             return a;
         }
-
-        var validSeams = new List<(Seam Seam, int A, int B)>();
-        foreach (var seam in garment.Seams)
+        foreach (var (_, a, b) in seams)
         {
-            if (!pieceIndex.TryGetValue(seam.A.PieceId, out int pa) || !pieceIndex.TryGetValue(seam.B.PieceId, out int pb))
-                continue;
-            if (seam.A.Edge < 0 || seam.A.Edge >= pieces[pa].EdgeCount || seam.B.Edge < 0 || seam.B.Edge >= pieces[pb].EdgeCount)
-                continue;
-            int a = edgeOffset[pa] + seam.A.Edge, b = edgeOffset[pb] + seam.B.Edge;
-            if (a == b)
-                continue;
-            validSeams.Add((seam, a, b));
             int ra = Find(a), rb = Find(b);
             if (ra != rb)
-            {
                 parent[rb] = ra;
-                segments[ra] = Math.Max(segments[ra], segments[rb]);
+        }
+        var totals = new int[chains.Count];
+        var floors = new int[chains.Count];
+        for (int i = 0; i < chains.Count; i++)
+        {
+            foreach (int edge in chains[i].GlobalEdges)
+            {
+                totals[i] += segments[edge];
+                floors[i] += minimum[edge];
             }
         }
+        var target = new Dictionary<int, int>();
+        for (int i = 0; i < chains.Count; i++)
+        {
+            int root = Find(i);
+            int need = Math.Max(totals[i], floors[i]);
+            target[root] = target.TryGetValue(root, out int current) ? Math.Max(current, need) : need;
+        }
+        var assigned = new int[segments.Length];
+        Array.Fill(assigned, -1);
+        for (int i = 0; i < chains.Count; i++)
+            Distribute(chains[i].GlobalEdges, segments, minimum, target[Find(i)], assigned);
         for (int i = 0; i < segments.Length; i++)
-            segments[i] = segments[Find(i)];
+        {
+            if (assigned[i] >= 0)
+                segments[i] = assigned[i];
+        }
 
         var meshes = new List<PieceMesh>(pieces.Count);
         for (int i = 0; i < pieces.Count; i++)
@@ -166,23 +204,138 @@ public static class Mesher
         }
 
         var stitches = new List<Stitch>();
-        foreach (var (seam, a, b) in validSeams)
+        foreach (var (seam, nodeA, nodeB) in seams)
         {
-            int pa = pieceIndex[seam.A.PieceId], pb = pieceIndex[seam.B.PieceId];
-            var chainA = meshes[pa].EdgeChains[seam.A.Edge];
-            var chainB = meshes[pb].EdgeChains[seam.B.Edge];
-            int n = Math.Min(chainA.Length, chainB.Length);
+            var a = chains[nodeA];
+            var b = chains[nodeB];
+            var vertsA = ChainVertices(meshes[a.Piece], a);
+            var vertsB = ChainVertices(meshes[b.Piece], b);
+            int n = Math.Min(vertsA.Length, vertsB.Length);
             for (int k = 0; k < n; k++)
             {
-                int va = chainA[k];
-                int vb = seam.Reversed ? chainB[k] : chainB[chainB.Length - 1 - k];
-                if (pa == pb && va == vb)
+                int va = vertsA[k];
+                int vb = seam.Reversed ? vertsB[k] : vertsB[vertsB.Length - 1 - k];
+                if (a.Piece == b.Piece && va == vb)
                     continue;
-                stitches.Add(new Stitch(pa, va, pb, vb));
+                stitches.Add(new Stitch(a.Piece, va, b.Piece, vb));
             }
         }
 
         return new GarmentMesh { Garment = garment, Pieces = meshes, Stitches = stitches };
+    }
+
+    private readonly record struct ChainNode(int Piece, int[] Edges, int[] GlobalEdges, bool FullLoop);
+
+    private static bool TryResolveChain(EdgeChain chain, Dictionary<string, int> pieceIndex,
+        List<PatternPiece> pieces, int[] edgeOffset, out ChainNode node)
+    {
+        node = default;
+        if (chain.Edges.Count == 0 || !pieceIndex.TryGetValue(chain.PieceId, out int piece))
+            return false;
+        var pattern = pieces[piece];
+        if (!chain.IsContiguous(pattern))
+            return false;
+        var edges = chain.Edges.ToArray();
+        var global = new int[edges.Length];
+        for (int i = 0; i < edges.Length; i++)
+            global[i] = edgeOffset[piece] + edges[i];
+        bool fullLoop = edges.Length == pattern.LoopOf(edges[0]).Loop.Count;
+        node = new ChainNode(piece, edges, global, fullLoop);
+        return true;
+    }
+
+    /// <summary>The boundary vertices of a chain, in order. A full loop has no repeated final vertex.</summary>
+    private static int[] ChainVertices(PieceMesh mesh, ChainNode chain)
+    {
+        var result = new List<int>();
+        foreach (int edge in chain.Edges)
+        {
+            var edgeChain = mesh.EdgeChains[edge];
+            for (int k = 0; k < edgeChain.Length - 1; k++)
+                result.Add(edgeChain[k]);
+        }
+        if (!chain.FullLoop)
+            result.Add(mesh.EdgeChains[chain.Edges[^1]][^1]);
+        return result.ToArray();
+    }
+
+    /// <summary>
+    /// Splits a chain's total segment count across its edges in proportion to their lengths, respecting each edge's
+    /// minimum and the per-edge cap.
+    /// </summary>
+    private static void Distribute(int[] globalEdges, int[] baseCounts, int[] minimums, int target, int[] assigned)
+    {
+        if (globalEdges.Length == 0)
+            return;
+        int baseSum = 0, floorSum = 0;
+        foreach (int edge in globalEdges)
+        {
+            baseSum += baseCounts[edge];
+            floorSum += minimums[edge];
+        }
+        target = Math.Max(target, floorSum);
+        var counts = new int[globalEdges.Length];
+        if (baseSum <= 0)
+        {
+            for (int i = 0; i < counts.Length; i++)
+            {
+                int share = target / counts.Length + (i < target % counts.Length ? 1 : 0);
+                counts[i] = Math.Min(2000, Math.Max(minimums[globalEdges[i]], share));
+            }
+        }
+        else
+        {
+            int sum = 0;
+            for (int i = 0; i < counts.Length; i++)
+            {
+                int edge = globalEdges[i];
+                int n = Math.Max(minimums[edge], (int)MathF.Floor(baseCounts[edge] * (float)target / baseSum));
+                counts[i] = n;
+                sum += n;
+            }
+            while (sum < target)
+            {
+                int best = -1;
+                float bestScore = float.MinValue;
+                for (int i = 0; i < counts.Length; i++)
+                {
+                    if (counts[i] >= 2000)
+                        continue;
+                    float score = baseCounts[globalEdges[i]] / (counts[i] + 1f);
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        best = i;
+                    }
+                }
+                if (best < 0)
+                    break;
+                counts[best]++;
+                sum++;
+            }
+            while (sum > target)
+            {
+                int best = -1;
+                float bestScore = float.MaxValue;
+                for (int i = 0; i < counts.Length; i++)
+                {
+                    if (counts[i] <= minimums[globalEdges[i]])
+                        continue;
+                    float score = baseCounts[globalEdges[i]] / counts[i];
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        best = i;
+                    }
+                }
+                if (best < 0)
+                    break;
+                counts[best]--;
+                sum--;
+            }
+        }
+        for (int i = 0; i < counts.Length; i++)
+            assigned[globalEdges[i]] = counts[i];
     }
 
     /// <summary>Triangulates one piece with the given number of segments on each outline and hole edge.</summary>

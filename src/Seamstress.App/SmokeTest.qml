@@ -41,6 +41,7 @@ QtObject {
         App.pointerDown(40, 30, 1, false); App.pointerUp(40, 30)
         check("first edge pending", scene().pending !== undefined)
         App.pointerDown(60, 30, 1, false); App.pointerUp(60, 30)
+        App.confirmTool()
         check("seam created", scene().seams.length === 1)
         // Shift in Edit Points snaps to the squares the 2D view is showing.
         check("2D grid step reaches the editor", Math.abs(App.patternGridStep - patternView.gridLevel()[0]) < 1e-6)

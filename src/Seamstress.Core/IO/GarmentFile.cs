@@ -13,7 +13,7 @@ namespace Seamstress.Core.IO;
 public static class GarmentFile
 {
     public const string FormatName = "seamstress-garment";
-    public const int FormatVersion = 3;
+    public const int FormatVersion = 4;
     public const string Extension = ".garment.json";
 
     public static void Save(Document document, string path)
@@ -171,10 +171,11 @@ public static class GarmentFile
                 }
 
                 // "edge" n is the edge that starts at point n of the piece (counting from 0, outline first, then holes).
+                // A seam may name a run of consecutive edges instead.
                 w.WritePropertyName("seams");
                 w.WriteRawValue(Lines(g.Seams.Select(s =>
-                    $"{{ \"id\": {Quote(s.Id)}, \"from\": {{ \"piece\": {Quote(s.A.PieceId)}, \"edge\": {s.A.Edge} }}, "
-                    + $"\"to\": {{ \"piece\": {Quote(s.B.PieceId)}, \"edge\": {s.B.Edge} }}, \"reversed\": {(s.Reversed ? "true" : "false")} }}"), 4));
+                    $"{{ \"id\": {Quote(s.Id)}, \"from\": {ChainJson(s.A)}, \"to\": {ChainJson(s.B)}, "
+                    + $"\"reversed\": {(s.Reversed ? "true" : "false")} }}"), 4));
                 w.WriteEndObject();
             }
             w.WriteEndArray();
@@ -387,14 +388,28 @@ public static class GarmentFile
                 var seam = new Seam();
                 seam.Id = Str(s, "id") ?? seam.Id;
                 if (s.TryGetProperty("from", out var from))
-                    seam.A = new EdgeRef(Str(from, "piece") ?? "", (int)Num(from, "edge", 0));
+                    seam.A = ReadChain(from);
                 if (s.TryGetProperty("to", out var to))
-                    seam.B = new EdgeRef(Str(to, "piece") ?? "", (int)Num(to, "edge", 0));
+                    seam.B = ReadChain(to);
                 seam.Reversed = Bool(s, "reversed", false);
                 garment.Seams.Add(seam);
             }
-            // Drop references a hand edit may have broken rather than failing later.
-            garment.Seams.RemoveAll(s => !EdgeExists(garment, s.A) || !EdgeExists(garment, s.B));
+            // Drop references a hand edit may have broken rather than failing later. No edge may belong to two
+            // seams, so the mesh has one segment budget per chain.
+            var claimed = new HashSet<(string, int)>();
+            garment.Seams.RemoveAll(s =>
+            {
+                if (!ValidChain(garment, s.A) || !ValidChain(garment, s.B) || s.A.Overlaps(s.B))
+                    return true;
+                if (s.A.Edges.Any(e => claimed.Contains((s.A.PieceId, e)))
+                    || s.B.Edges.Any(e => claimed.Contains((s.B.PieceId, e))))
+                    return true;
+                foreach (int e in s.A.Edges)
+                    claimed.Add((s.A.PieceId, e));
+                foreach (int e in s.B.Edges)
+                    claimed.Add((s.B.PieceId, e));
+                return false;
+            });
             foreach (var group in garment.Groups)
             {
                 if (group.ParentId != null && (garment.FindGroup(group.ParentId) == null || garment.IsGroupWithin(group.ParentId, group.Id)))
@@ -432,10 +447,31 @@ public static class GarmentFile
         return doc;
     }
 
-    private static bool EdgeExists(Garment garment, EdgeRef edge)
+    private static bool ValidChain(Garment garment, EdgeChain chain)
     {
-        var piece = garment.FindPiece(edge.PieceId);
-        return piece != null && edge.Edge >= 0 && edge.Edge < piece.EdgeCount;
+        var piece = garment.FindPiece(chain.PieceId);
+        return piece != null && chain.IsContiguous(piece);
+    }
+
+    private static string ChainJson(EdgeChain chain)
+        => chain.Edges.Count == 1
+            ? $"{{ \"piece\": {Quote(chain.PieceId)}, \"edge\": {chain.Edges[0]} }}"
+            : $"{{ \"piece\": {Quote(chain.PieceId)}, \"edges\": [{string.Join(", ", chain.Edges)}] }}";
+
+    private static EdgeChain ReadChain(JsonElement element)
+    {
+        string pieceId = Str(element, "piece") ?? "";
+        if (element.TryGetProperty("edges", out var edges) && edges.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<int>();
+            foreach (var edge in edges.EnumerateArray())
+            {
+                if (edge.TryGetInt32(out int value))
+                    list.Add(value);
+            }
+            return new EdgeChain(pieceId, list);
+        }
+        return new EdgeChain(pieceId, new[] { (int)Num(element, "edge", 0) });
     }
 
     private static PatternPiece ReadPiece(JsonElement p)

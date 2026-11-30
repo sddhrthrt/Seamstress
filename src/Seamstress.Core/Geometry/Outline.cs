@@ -50,6 +50,49 @@ public static class Outline
         return len;
     }
 
+    /// <summary>Polyline along a run of consecutive edges, including the far end of the last edge.</summary>
+    public static List<Vector2> FlattenChain(PatternPiece piece, IReadOnlyList<int> edges)
+    {
+        var list = new List<Vector2>();
+        foreach (int edge in edges)
+        {
+            var pts = FlattenEdge(piece, edge);
+            for (int i = list.Count == 0 ? 0 : 1; i < pts.Count; i++)
+                list.Add(pts[i]);
+        }
+        return list;
+    }
+
+    public static float ChainLength(PatternPiece piece, IReadOnlyList<int> edges)
+    {
+        float total = 0;
+        foreach (int edge in edges)
+            total += EdgeLength(piece, edge);
+        return total;
+    }
+
+    /// <summary>The middle of a chain by arc length, in local coordinates.</summary>
+    public static Vector2 ChainMiddle(PatternPiece piece, IReadOnlyList<int> edges)
+    {
+        var pts = FlattenChain(piece, edges);
+        if (pts.Count == 0)
+            return Vector2.Zero;
+        if (pts.Count == 1)
+            return pts[0];
+        float total = 0;
+        for (int i = 1; i < pts.Count; i++)
+            total += Vector2.Distance(pts[i - 1], pts[i]);
+        float half = total / 2, walked = 0;
+        for (int i = 1; i < pts.Count; i++)
+        {
+            float step = Vector2.Distance(pts[i - 1], pts[i]);
+            if (walked + step >= half)
+                return Vector2.Lerp(pts[i - 1], pts[i], step > 1e-9f ? (half - walked) / step : 0);
+            walked += step;
+        }
+        return pts[^1];
+    }
+
     /// <summary>Returns <paramref name="segments"/>+1 points spaced evenly by arc length along an edge.</summary>
     public static Vector2[] SampleEdge(PatternPiece piece, int edge, int segments)
     {

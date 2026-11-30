@@ -162,8 +162,8 @@ maps what you already know to where it lives here.
 
 - **Garments are separate objects.** A project holds any number of garments (a shirt, a skirt). The one you
   last clicked is the *active* garment, shown highlighted in Layers, and Simulate only affects that one.
-- **A seam joins a whole edge to a whole edge.** To sew part of an edge, split it first by double-clicking
-  it with the Edit Points tool; each part is then its own edge.
+- **A seam joins a run of consecutive edges to another run.** The run is treated as one continuous edge, so
+  the two sides need not be split at the same places. A single edge is a run of one.
 - **Units.** Patterns are in centimetres; 3D positions are in metres. To work in inches instead, switch
   **Measurements** to Imperial in [Preferences](#preferences).
 - **Not available yet:** internal lines and darts, seam allowance, linked symmetric patterns, trims
@@ -370,7 +370,8 @@ What you get:
 - **Seams carry over.** A seam on a chosen edge moves to the band. A seam on an edge the cut runs into (a side
   seam, say) is split in two, so the band and the piece both stay sewn: cut the front and back waists together and
   the side seams continue up the waistband. If the edge it is sewn to was not cut at the same place, a point is
-  added to it there.
+  added to it there. A seam that covers a run of edges on an affected piece is removed instead, because its
+  edges no longer line up.
 - **Edges next to each other make one band**, turning the corner; edges apart make one band each. Choosing every
   edge of an outline or of a hole gives a ring.
 - **Curved edges work too.** The band's outer edge is the original curve, unchanged, and the cut follows it at the
@@ -393,7 +394,8 @@ Use **Cut** (**C**) to split one or more pieces with a straight line:
 
 The cut keeps curves, holes and the fabric settings. Pieces stay where they were in the pattern and in 3D, and
 draped pieces stay draped. Seams on edges that the cut does not divide stay sewn; a seam on an edge that is
-divided is removed, because that edge is no longer one edge.
+divided is removed, because that edge is no longer one edge. A seam that covers a run of edges on a piece the
+cut divides is removed too.
 
 A line that does not divide a piece into at least two pieces does nothing; the status bar says why. **Ctrl+Z**
 undoes the cut in one step.
@@ -402,31 +404,35 @@ undoes the cut in one step.
 
 ## Sewing
 
-Pick the **Sew** tool (**S**), click one edge, then click the edge to sew it to. The first edge stays
-highlighted until you click the second; **Esc** cancels. Both edges must belong to the same garment. An edge
-may be sewn to an edge of the same piece (the underarm seam of a sleeve, for example).
+Pick the **Sew** tool (**S**). Click an edge to start one side, then **Shift+click** another edge on the same
+outline to extend it into a run. Click an edge on the other side and **Shift+click** to extend that side too;
+press **Enter** to sew the two runs as one continuous seam. **Esc** cancels. Both sides must belong to the same
+garment. A run may wrap around the outline or cover the whole loop, and the two sides may be runs of different
+lengths. A run of one edge is just an ordinary single-edge seam. An edge may be sewn to an edge of the same
+piece (the underarm seam of a sleeve, for example). An edge can belong to only one seam.
 
-To sew several edges at once, **drag a box around them** on empty space. The chosen edges stay highlighted;
-press **Enter** and the closest pairs are sewn automatically, trying both directions along each edge so a
-twisted seam is avoided. Hold **Ctrl** while dragging to add another box to the selection. This is handy after a
-cut leaves a row of short edges that need to be sewn back together. Edges that are already sewn, or that are
-left without a partner, are skipped.
+To sew several separate edges at once, **drag a box around them** on empty space. The chosen edges stay
+highlighted; press **Enter** and the closest pairs are sewn automatically as single-edge seams, trying both
+directions along each edge so a twisted seam is avoided. Hold **Ctrl** while dragging to add another box to the
+selection. This is handy after a cut leaves a row of short edges that need to be sewn back together. Edges that
+are already sewn, or that are left without a partner, are skipped. Use Shift+click instead when the edges should
+form one continuous run.
 
 ![Seams in the 2D view: matching colours, a dashed connector and dots](images/seams.png)
 
 Each seam is drawn with:
 
-- the **two sewn edges in the same colour**,
+- the **two sewn runs in the same colour**,
 - a **dashed line** joining them (click it to select the seam),
-- a **dot on each edge marking the ends that meet**. If the dots are at opposite ends from what you intended,
-  the seam is twisted.
+- a **dot at each end of the runs marking the ends that meet**. If the dots are at opposite ends from what you
+  intended, the seam is twisted.
 
 Selecting a seam shows it in Properties:
 
 ![Seam properties](images/seam-properties.png)
 
-- **From / To** name the two edges and **Lengths** shows how long each is. Edges of different length can be sewn;
-  the longer one is eased onto the shorter.
+- **From / To** name the two runs (with their edge counts) and **Lengths** shows how long each is. Runs of
+  different length can be sewn; the longer one is eased onto the shorter.
 - **Reverse Direction** swaps which ends meet, which fixes a twisted seam.
 - **Delete Seam** removes it (so does the **Delete** key).
 
@@ -565,7 +571,8 @@ to tear in a straight line instead of following the surface.
   starts on; it stops at that piece's edge.
 - The pieces keep the fabric, group, UVs and 3D arrangement. A draped piece stays draped, and the new piece is
   draped from the cloth it was torn from.
-- Seams on edges the tear does not divide stay sewn; a seam on an edge that is divided is removed.
+- Seams on edges the tear does not divide stay sewn; a seam on an edge that is divided is removed. A seam that
+  covers a run of edges on a piece the tear divides is removed too.
 - A very short drag does nothing. Ctrl+drag orbits the camera, middle/right-drag pans, and the move/rotate
   handles are hidden while Rip is on. Shift starts a straight rip instead of panning.
 - **Ctrl+Z** undoes the whole rip in one step.

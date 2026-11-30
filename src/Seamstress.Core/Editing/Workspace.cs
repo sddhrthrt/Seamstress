@@ -127,9 +127,13 @@ public sealed class Workspace
         foreach (var seam in garment.Seams)
         {
             hash.Add(seam.A.PieceId);
-            hash.Add(seam.A.Edge);
+            hash.Add(seam.A.Edges.Count);
+            foreach (int edge in seam.A.Edges)
+                hash.Add(edge);
             hash.Add(seam.B.PieceId);
-            hash.Add(seam.B.Edge);
+            hash.Add(seam.B.Edges.Count);
+            foreach (int edge in seam.B.Edges)
+                hash.Add(edge);
             hash.Add(seam.Reversed);
         }
         return $"{garment.Pieces.Count}:{garment.Seams.Count}:{hash.ToHashCode()}";
@@ -1686,14 +1690,24 @@ public sealed class Workspace
         var sewn = new List<(EdgePart A, EdgePart B, bool Reversed, string Id)>();
         foreach (var seam in garment.Seams)
         {
-            if (!parts.TryGetValue((seam.A.PieceId, seam.A.Edge), out var a) || !parts.TryGetValue((seam.B.PieceId, seam.B.Edge), out var b) || ReferenceEquals(a, b))
+            // A chain is dropped when the inset divides any of its edges; keeping it would leave a gap.
+            if (IsChain(seam.A) || IsChain(seam.B))
+            {
+                // Any split on either piece renumbers edges, so a chain is not safe to keep.
+                bool affected = parts.Keys.Any(k => k.Item1 == seam.A.PieceId || k.Item1 == seam.B.PieceId);
+                if (!affected)
+                    seams.Add(seam);
+                continue;
+            }
+            int edgeA = seam.A.Edges[0], edgeB = seam.B.Edges[0];
+            if (!parts.TryGetValue((seam.A.PieceId, edgeA), out var a) || !parts.TryGetValue((seam.B.PieceId, edgeB), out var b) || ReferenceEquals(a, b))
             {
                 seams.Add(seam);
                 continue;
             }
             // Sewn start-to-end, a fraction f along A meets 1 - f along B; sewn start-to-start, f meets f.
             float Across(float f) => seam.Reversed ? f : 1 - f;
-            float tolerance = 0.5f / MathF.Max(lengths[(seam.A.PieceId, seam.A.Edge)], 1e-3f);
+            float tolerance = 0.5f / MathF.Max(lengths[(seam.A.PieceId, edgeA)], 1e-3f);
             var breaksA = a.Skip(1).Select(p => p.F0).ToList();
             var breaksB = b.Skip(1).Select(p => Across(p.F0)).ToList();
             foreach (float f in breaksA.Where(f => !breaksB.Any(g => MathF.Abs(f - g) <= tolerance)))
@@ -1706,9 +1720,9 @@ public sealed class Workspace
         }
         // Numbers are read off only now, after every point has been inserted.
         foreach (var (a, b, reversed, id) in sewn)
-            seams.Add(new Seam { Id = id, A = new EdgeRef(a.Piece.Id, EdgeNumber(a)), B = new EdgeRef(b.Piece.Id, EdgeNumber(b)), Reversed = reversed });
+            seams.Add(new Seam { Id = id, A = EdgeChain.Single(a.Piece.Id, EdgeNumber(a)), B = EdgeChain.Single(b.Piece.Id, EdgeNumber(b)), Reversed = reversed });
         foreach (var (cutBase, cutBand) in cuts)
-            seams.Add(new Seam { A = new EdgeRef(cutBase.Piece.Id, EdgeNumber(cutBase)), B = new EdgeRef(cutBand.Piece.Id, EdgeNumber(cutBand)) });
+            seams.Add(new Seam { A = EdgeChain.Single(cutBase.Piece.Id, EdgeNumber(cutBase)), B = EdgeChain.Single(cutBand.Piece.Id, EdgeNumber(cutBand)) });
         garment.Seams = seams;
 
         // Drape every piece whose mesh changed as it was: a band like the piece it was cut from.
@@ -1886,10 +1900,17 @@ public sealed class Workspace
                 var seams = new List<Seam>();
                 foreach (var seam in garment.Seams)
                 {
-                    if (!TryMapCutEdge(seam.A, plans, mappings, out var a, out bool flipA)
-                        || !TryMapCutEdge(seam.B, plans, mappings, out var b, out bool flipB))
+                    // A chain has no single edge to follow through a cut; drop it when its piece is cut.
+                    if (IsChain(seam.A) || IsChain(seam.B))
+                    {
+                        if (!plans.ContainsKey(seam.A.PieceId) && !plans.ContainsKey(seam.B.PieceId))
+                            seams.Add(seam);
                         continue;
-                    seams.Add(new Seam { Id = seam.Id, A = a, B = b, Reversed = seam.Reversed ^ flipA ^ flipB });
+                    }
+                    if (!TryMapCutEdge(new EdgeRef(seam.A.PieceId, seam.A.Edges[0]), plans, mappings, out var a, out bool flipA)
+                        || !TryMapCutEdge(new EdgeRef(seam.B.PieceId, seam.B.Edges[0]), plans, mappings, out var b, out bool flipB))
+                        continue;
+                    seams.Add(new Seam { Id = seam.Id, A = EdgeChain.Single(a), B = EdgeChain.Single(b), Reversed = seam.Reversed ^ flipA ^ flipB });
                 }
                 garment.Seams = seams;
             }
@@ -2335,12 +2356,15 @@ public sealed class Workspace
         {
             bool a = seam.A.PieceId == piece.Id, b = seam.B.PieceId == piece.Id;
             if (a)
-                seam.A.Edge = Mirrored(seam.A.Edge);
+                MirrorChain(seam.A);
             if (b)
-                seam.B.Edge = Mirrored(seam.B.Edge);
+                MirrorChain(seam.B);
             if (a != b)
                 seam.Reversed = !seam.Reversed;
         }
+
+        void MirrorChain(EdgeChain chain)
+            => chain.Edges = chain.Edges.Select(Mirrored).Reverse().ToList();
         piece.ClearDrape();
     }
 
@@ -2420,12 +2444,23 @@ public sealed class Workspace
         var (loop, start) = piece.LoopOf(edge);
         loop[edge - start].Curve = null;
         loop.Insert(edge - start + 1, new PatternPoint { Position = localPosition });
+        // A chain that included the split edge no longer describes one continuous run.
+        garment.Seams.RemoveAll(s =>
+            (IsChain(s.A) && s.A.PieceId == piece.Id && s.A.Includes(edge))
+            || (IsChain(s.B) && s.B.PieceId == piece.Id && s.B.Includes(edge)));
         foreach (var seam in garment.Seams)
         {
-            if (seam.A.PieceId == piece.Id && seam.A.Edge > edge)
-                seam.A.Edge++;
-            if (seam.B.PieceId == piece.Id && seam.B.Edge > edge)
-                seam.B.Edge++;
+            ShiftChain(seam.A);
+            ShiftChain(seam.B);
+        }
+
+        void ShiftChain(EdgeChain chain)
+        {
+            if (chain.PieceId != piece.Id)
+                return;
+            for (int i = 0; i < chain.Edges.Count; i++)
+                if (chain.Edges[i] > edge)
+                    chain.Edges[i]++;
         }
     }
 
@@ -2534,14 +2569,21 @@ public sealed class Workspace
                 var (loop, first) = piece.LoopOf(start);
                 loop.RemoveAt(start - first);
             }
-            bool Gone(EdgeRef e) => e.PieceId == piece.Id && e.Edge >= start && e.Edge < start + count;
+            bool Gone(EdgeChain chain) => chain.PieceId == piece.Id && chain.Edges.Any(e => e >= start && e < start + count);
             garment.Seams.RemoveAll(s => Gone(s.A) || Gone(s.B));
             foreach (var seam in garment.Seams)
             {
-                if (seam.A.PieceId == piece.Id && seam.A.Edge >= start + count)
-                    seam.A.Edge -= count;
-                if (seam.B.PieceId == piece.Id && seam.B.Edge >= start + count)
-                    seam.B.Edge -= count;
+                ShiftChain(seam.A);
+                ShiftChain(seam.B);
+            }
+
+            void ShiftChain(EdgeChain chain)
+            {
+                if (chain.PieceId != piece.Id)
+                    return;
+                for (int i = 0; i < chain.Edges.Count; i++)
+                    if (chain.Edges[i] >= start + count)
+                        chain.Edges[i] -= count;
             }
         }
     }
@@ -2558,46 +2600,55 @@ public sealed class Workspace
 
     // ---------------------------------------------------------------- seams
 
-    public Seam? AddSeam(EdgeRef a, EdgeRef b)
+    public Seam? AddSeam(EdgeRef a, EdgeRef b) => AddSeam(EdgeChain.Single(a), EdgeChain.Single(b));
+
+    public Seam? AddSeam(EdgeChain a, EdgeChain b, bool reversed = false)
     {
-        var seam = AddSeams(new[] { (a, b, false) }).FirstOrDefault();
+        var seam = AddSeams(new[] { (a, b, reversed) }).FirstOrDefault();
         if (seam != null)
             SelectSeam(seam.Id);
         return seam;
     }
 
-    /// <summary>
-    /// Sews several pairs of edges as one undo step. Pairs that are invalid, already sewn, or repeated are skipped;
-    /// a pair may also sew two edges of the same piece. Returns the seams added.
-    /// </summary>
     public List<Seam> AddSeams(IReadOnlyList<(EdgeRef A, EdgeRef B, bool Reversed)> pairs)
+        => AddSeams(pairs.Select(p => (EdgeChain.Single(p.A), EdgeChain.Single(p.B), p.Reversed)).ToList());
+
+    /// <summary>
+    /// Sews several pairs of edge chains as one undo step. Chains that are invalid, overlap each other, reuse an edge,
+    /// or are already sewn are skipped; a pair may sew two chains of the same piece. Returns the seams added.
+    /// </summary>
+    public List<Seam> AddSeams(IReadOnlyList<(EdgeChain A, EdgeChain B, bool Reversed)> pairs)
     {
-        var valid = new List<(EdgeRef A, EdgeRef B, bool Reversed)>();
-        var seen = new HashSet<(string, int, string, int)>();
-        static (string, int, string, int) Key(EdgeRef a, EdgeRef b)
-            => string.CompareOrdinal(a.PieceId, b.PieceId) <= 0
-                ? (a.PieceId, a.Edge, b.PieceId, b.Edge)
-                : (b.PieceId, b.Edge, a.PieceId, a.Edge);
+        var valid = new List<(EdgeChain A, EdgeChain B, bool Reversed)>();
+        var claimed = new HashSet<(string, int)>();
         foreach (var pair in pairs)
         {
             var a = pair.A;
             var b = pair.B;
             var garment = Document.GarmentOfPiece(a.PieceId);
-            var pa = garment?.FindPiece(a.PieceId);
-            var pb = garment?.FindPiece(b.PieceId);
-            if (garment == null || pa == null || pb == null
-                || a.Edge < 0 || a.Edge >= pa.EdgeCount || b.Edge < 0 || b.Edge >= pb.EdgeCount)
+            if (garment == null || Document.GarmentOfPiece(b.PieceId) != garment)
                 continue;
-            if (a.PieceId == b.PieceId && a.Edge == b.Edge)
+            var pa = garment.FindPiece(a.PieceId);
+            var pb = garment.FindPiece(b.PieceId);
+            if (pa == null || pb == null || !a.IsContiguous(pa) || !b.IsContiguous(pb))
                 continue;
-            var key = Key(a, b);
-            if (!seen.Add(key))
+            if (a.Overlaps(b))
+                continue;
+            if (a.Edges.Any(e => claimed.Contains((a.PieceId, e))) || b.Edges.Any(e => claimed.Contains((b.PieceId, e))))
+                continue;
+            bool touchesExisting = garment.Seams.Any(s =>
+                ChainOverlaps(s.A, a) || ChainOverlaps(s.B, a) || ChainOverlaps(s.A, b) || ChainOverlaps(s.B, b));
+            if (touchesExisting)
                 continue;
             bool exists = garment.Seams.Any(s =>
-                (s.A.Matches(a.PieceId, a.Edge) && s.B.Matches(b.PieceId, b.Edge))
-                || (s.A.Matches(b.PieceId, b.Edge) && s.B.Matches(a.PieceId, a.Edge)));
-            if (!exists)
-                valid.Add(pair);
+                (s.A.Matches(a) && s.B.Matches(b)) || (s.A.Matches(b) && s.B.Matches(a)));
+            if (exists)
+                continue;
+            foreach (int edge in a.Edges)
+                claimed.Add((a.PieceId, edge));
+            foreach (int edge in b.Edges)
+                claimed.Add((b.PieceId, edge));
+            valid.Add((a.Clone(), b.Clone(), pair.Reversed));
         }
         var created = new List<Seam>();
         if (valid.Count == 0)
@@ -2614,6 +2665,11 @@ public sealed class Workspace
         });
         return created;
     }
+
+    private static bool IsChain(EdgeChain chain) => chain.Edges.Count > 1;
+
+    private static bool ChainOverlaps(EdgeChain existing, EdgeChain candidate)
+        => existing.PieceId == candidate.PieceId && existing.Edges.Any(candidate.Edges.Contains);
 
     public void ReverseSeam(string seamId)
     {

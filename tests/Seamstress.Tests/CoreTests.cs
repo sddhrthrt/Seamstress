@@ -180,7 +180,7 @@ public class MeshTests
         var b = Square(25);
         garment.Pieces.Add(a);
         garment.Pieces.Add(b);
-        garment.Seams.Add(new Seam { A = new EdgeRef(a.Id, 1), B = new EdgeRef(b.Id, 3) });
+        garment.Seams.Add(new Seam { A = EdgeChain.Single(a.Id, 1), B = EdgeChain.Single(b.Id, 3) });
         var mesh = Mesher.Build(garment);
         Assert.Equal(mesh.Pieces[0].EdgeChains[1].Length, mesh.Pieces[1].EdgeChains[3].Length);
         Assert.Equal(mesh.Pieces[0].EdgeChains[1].Length, mesh.Stitches.Count);
@@ -1122,6 +1122,7 @@ public class DocumentTests
         editor.PointerDown(new Vector2(30, 20), 1, false);
         Assert.NotNull(editor.PendingEdge);
         editor.PointerDown(new Vector2(50, 20), 1, false);
+        editor.Confirm();
         var seam = Assert.Single(garment.Seams);
         Assert.Equal(garment.Pieces[0].Id, seam.A.PieceId);
         Assert.Equal(1, seam.A.Edge);
@@ -1132,6 +1133,7 @@ public class DocumentTests
         // Sewing the same pair again must not create a duplicate.
         editor.PointerDown(new Vector2(50, 20), 1, false);
         editor.PointerDown(new Vector2(30, 20), 1, false);
+        editor.Confirm();
         Assert.Single(garment.Seams);
         Assert.Contains("\"seams\":[{", editor.SceneJson(2048));
     }

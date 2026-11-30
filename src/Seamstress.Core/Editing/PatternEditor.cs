@@ -75,7 +75,11 @@ public sealed class PatternEditor
     private Vector2? _draftCursor;
     private Vector2 _draftCursorRaw;
     private EdgeRef? _hoverEdge;
-    private EdgeRef? _pendingEdge;
+    private EdgeChain? _sewChainA;
+    private EdgeChain? _sewChainB;
+    private EdgeChain? _sewActive;
+    private int _sewAnchorA;
+    private int _sewAnchorB;
     private readonly List<EdgeRef> _measured = new();
     private readonly List<(string PieceId, int Index)> _points = new();   // selection of the Transform Points tool
     private List<PointStart> _pointStarts = new();
@@ -162,7 +166,19 @@ public sealed class PatternEditor
         }
     }
 
-    public EdgeRef? PendingEdge => _pendingEdge;
+    public EdgeRef? PendingEdge => _sewActive is { Edges.Count: > 0 } chain
+        ? new EdgeRef(chain.PieceId, chain.Edges[0])
+        : null;
+
+    /// <summary>The two edge chains picked for the next seam, in the order they will be sewn.</summary>
+    public IReadOnlyList<EdgeChain> SewChains
+        => new[] { _sewChainA, _sewChainB }
+            .OfType<EdgeChain>()
+            .Where(chain => Doc.FindPiece(chain.PieceId) is { } piece
+                && chain.IsContiguous(piece)
+                && Doc.GarmentOfPiece(chain.PieceId) is { } garment
+                && Workspace.IsEffectivelyVisible(garment, piece))
+            .ToList();
 
     /// <summary>The edges chosen with a box in Sew mode, ignoring ones that no longer exist.</summary>
     public IReadOnlyList<EdgeRef> SewSelection
@@ -391,11 +407,14 @@ public sealed class PatternEditor
             PatternTool.Select => Lang.T("Click a piece to select it, drag to move. Use the handles to move, rotate or scale it (Q/W/E/R). Click an edge to see its length. Ctrl+click adds to the selection. Double-click a piece to select all its points. Hold Shift to snap to the grid."),
             PatternTool.EditPoints => Lang.T("Drag a point to move it, drag an edge to curve it, double-click an edge to add a point (or inside the piece to select all its points), Delete removes the selected point. Hold Shift to snap to the grid. Click an edge to see its length."),
             PatternTool.TransformPoints => Lang.T("Click a point to select it, Ctrl+click to add, drag a box around several, or double-click a piece for all of its points. Drag an arrow to move them, the ring to rotate them, a box to scale them (Q/W/E/R choose the handles). Hold Shift to snap the moved points to the grid."),
-            PatternTool.Sew => _pendingEdge == null
-                ? SewSelection.Count == 0
-                    ? Lang.T("Click the first edge to sew, or drag a box around several edges and press Enter to sew the closest pairs.")
-                    : Lang.F("{0} edges selected; press Enter to sew the closest pairs.", SewSelection.Count)
-                : Lang.T("Click the edge to sew it to. Esc cancels."),
+            PatternTool.Sew => SewChains.Count switch
+            {
+                0 => SewSelection.Count == 0
+                    ? Lang.T("Click an edge to start one side; Shift+click another edge on the same outline to extend it. Click an edge on the other side, then press Enter to sew.")
+                    : Lang.F("{0} edges selected; press Enter to sew the closest pairs.", SewSelection.Count),
+                1 => Lang.T("Shift+click another edge on the same outline to extend this side, or click an edge on the other side to start the other side. Esc cancels."),
+                _ => Lang.T("Shift+click to extend either side; press Enter to sew the two chains. Esc cancels."),
+            },
             PatternTool.Polygon => _draft.Count == 0 ? Lang.T("Click to place the first corner.") : Lang.T("Click to add corners; click the first corner, double-click or press Enter to finish. Hold Shift to snap the side's angle and length."),
             PatternTool.Rectangle => Lang.T("Drag to draw a rectangular piece. Hold Shift for a square."),
             PatternTool.Ellipse => Lang.T("Drag to draw an elliptical piece. Hold Shift for a circle."),
@@ -596,9 +615,14 @@ public sealed class PatternEditor
             {
                 var a = garment.FindPiece(seam.A.PieceId);
                 var b = garment.FindPiece(seam.B.PieceId);
-                if (a == null || b == null || !Workspace.IsEffectivelyVisible(garment, a) || !Workspace.IsEffectivelyVisible(garment, b))
+                if (a == null || b == null || seam.A.Edges.Count == 0 || seam.B.Edges.Count == 0
+                    || seam.A.Edges.Any(e => e < 0 || e >= a.EdgeCount)
+                    || seam.B.Edges.Any(e => e < 0 || e >= b.EdgeCount)
+                    || !Workspace.IsEffectivelyVisible(garment, a) || !Workspace.IsEffectivelyVisible(garment, b))
                     continue;
-                if (Outline.DistanceToSegment(world, EdgeMiddle(a, seam.A.Edge), EdgeMiddle(b, seam.B.Edge), out _) <= tolerance)
+                if (Outline.DistanceToSegment(world,
+                        Outline.ChainMiddle(a, seam.A.Edges) + a.Origin,
+                        Outline.ChainMiddle(b, seam.B.Edges) + b.Origin, out _) <= tolerance)
                     return seam;
             }
         }
@@ -1199,10 +1223,12 @@ public sealed class PatternEditor
                     {
                         if (HitSeam(world, tolerance) is { } seam)
                         {
+                            ClearSewChains();
+                            _sewEdges.Clear();
                             _workspace.SelectSeam(seam.Id);
                             break;
                         }
-                        _pendingEdge = null;
+                        ClearSewChains();
                         _sewBoxAdditive = additive;
                         if (!additive)
                             _sewEdges.Clear();
@@ -1213,16 +1239,10 @@ public sealed class PatternEditor
                     }
                     _sewEdges.Clear();
                     var hit = new EdgeRef(edge.Value.Piece.Id, edge.Value.Edge);
-                    if (_pendingEdge == null)
-                    {
-                        _pendingEdge = hit;
-                    }
+                    if (_constrain)
+                        ExtendSewChain(hit);
                     else
-                    {
-                        if (!(hit.PieceId == _pendingEdge.PieceId && hit.Edge == _pendingEdge.Edge))
-                            _workspace.AddSeam(_pendingEdge, hit);
-                        _pendingEdge = null;
-                    }
+                        StartSewChain(hit);
                     Changed?.Invoke();
                     break;
                 }
@@ -1601,12 +1621,119 @@ public sealed class PatternEditor
         Changed?.Invoke();
     }
 
+    private void ClearSewChains()
+    {
+        _sewChainA = null;
+        _sewChainB = null;
+        _sewActive = null;
+        _sewAnchorA = 0;
+        _sewAnchorB = 0;
+    }
+
+    /// <summary>A plain click starts a side, or starts over once both sides exist.</summary>
+    private void StartSewChain(EdgeRef hit)
+    {
+        if (_sewChainA == null)
+        {
+            _sewChainA = new EdgeChain(hit.PieceId, new[] { hit.Edge });
+            _sewAnchorA = hit.Edge;
+            _sewActive = _sewChainA;
+        }
+        else if (_sewChainB == null)
+        {
+            _sewChainB = new EdgeChain(hit.PieceId, new[] { hit.Edge });
+            _sewAnchorB = hit.Edge;
+            _sewActive = _sewChainB;
+        }
+        else
+        {
+            ClearSewChains();
+            _sewChainA = new EdgeChain(hit.PieceId, new[] { hit.Edge });
+            _sewAnchorA = hit.Edge;
+            _sewActive = _sewChainA;
+        }
+    }
+
+    /// <summary>Shift+click extends the side on that outline from its anchor to the clicked edge.</summary>
+    private void ExtendSewChain(EdgeRef hit)
+    {
+        if (Doc.FindPiece(hit.PieceId) is not { } piece || hit.Edge < 0 || hit.Edge >= piece.EdgeCount)
+            return;
+        var target = ChainOnLoop(_sewActive, piece, hit.Edge)
+            ?? ChainOnLoop(_sewChainA, piece, hit.Edge)
+            ?? ChainOnLoop(_sewChainB, piece, hit.Edge);
+        if (target == null)
+        {
+            if (_sewChainA == null)
+            {
+                _sewChainA = new EdgeChain(hit.PieceId, new[] { hit.Edge });
+                _sewAnchorA = hit.Edge;
+                _sewActive = _sewChainA;
+            }
+            else if (_sewChainB == null)
+            {
+                _sewChainB = new EdgeChain(hit.PieceId, new[] { hit.Edge });
+                _sewAnchorB = hit.Edge;
+                _sewActive = _sewChainB;
+            }
+            return;
+        }
+        int anchor = ReferenceEquals(target, _sewChainA) ? _sewAnchorA : _sewAnchorB;
+        var range = ChainRange(piece, anchor, hit.Edge);
+        var other = ReferenceEquals(target, _sewChainA) ? _sewChainB : _sewChainA;
+        if (other != null && other.PieceId == hit.PieceId && range.Any(other.Edges.Contains))
+            return;
+        target.Edges = range;
+        _sewActive = target;
+    }
+
+    private static EdgeChain? ChainOnLoop(EdgeChain? chain, PatternPiece piece, int edge)
+        => chain != null && chain.PieceId == piece.Id && chain.Edges.Count > 0
+            && piece.LoopOf(chain.Edges[0]).Start == piece.LoopOf(edge).Start ? chain : null;
+
     /// <summary>
-    /// Sews the edges chosen with a box. The closest pairs are matched automatically, trying both directions along
-    /// each edge, so a box around two sides of a cut is all it takes.
+    /// The edges from <paramref name="anchor"/> forward round the loop to <paramref name="target"/>. Clicking the
+    /// anchor again selects the whole loop.
+    /// </summary>
+    private static List<int> ChainRange(PatternPiece piece, int anchor, int target)
+    {
+        var (loop, start) = piece.LoopOf(anchor);
+        int count = loop.Count;
+        int from = anchor - start, to = target - start;
+        var range = new List<int>();
+        if (from == to)
+        {
+            for (int i = 0; i < count; i++)
+                range.Add(start + (from + i) % count);
+            return range;
+        }
+        for (int i = from; ; i = (i + 1) % count)
+        {
+            range.Add(start + i);
+            if (i == to)
+                break;
+        }
+        return range;
+    }
+
+    /// <summary>
+    /// Sews the two chosen chains as one continuous seam, or falls back to the closest pairs of edges chosen with a
+    /// box. Enter confirms.
     /// </summary>
     private void SewSelected()
     {
+        if (_sewChainA is { Edges.Count: > 0 } a && _sewChainB is { Edges.Count: > 0 } b)
+        {
+            var seam = _workspace.AddSeam(a, b);
+            if (seam != null)
+            {
+                ClearSewChains();
+                _sewEdges.Clear();
+            }
+            SewMade?.Invoke(seam != null ? 1 : 0);
+            Changed?.Invoke();
+            return;
+        }
         var edges = SewSelection.ToList();
         if (edges.Count < 2)
         {
@@ -1620,7 +1747,7 @@ public sealed class PatternEditor
         if (made.Count > 0)
         {
             _sewEdges.Clear();
-            _pendingEdge = null;
+            ClearSewChains();
         }
         SewMade?.Invoke(made.Count);
         Changed?.Invoke();
@@ -1700,7 +1827,7 @@ public sealed class PatternEditor
         _drag = Drag.None;
         _draft.Clear();
         _draftCursor = null;
-        _pendingEdge = null;
+        ClearSewChains();
         _hoverEdge = null;
         _measured.Clear();
         _points.Clear();
@@ -1926,7 +2053,9 @@ public sealed class PatternEditor
                     string color = SeamColors[colorIndex++ % SeamColors.Length];
                     var a = garment.FindPiece(seam.A.PieceId);
                     var b = garment.FindPiece(seam.B.PieceId);
-                    if (a == null || b == null || seam.A.Edge >= a.EdgeCount || seam.B.Edge >= b.EdgeCount)
+                    if (a == null || b == null || seam.A.Edges.Count == 0 || seam.B.Edges.Count == 0
+                        || seam.A.Edges.Any(e => e < 0 || e >= a.EdgeCount)
+                        || seam.B.Edges.Any(e => e < 0 || e >= b.EdgeCount))
                         continue;
                     if (!Workspace.IsEffectivelyVisible(garment, a) || !Workspace.IsEffectivelyVisible(garment, b))
                         continue;
@@ -1938,9 +2067,9 @@ public sealed class PatternEditor
                     sb.Append(",\"selected\":").Append(seam.Id == _workspace.SelectedSeamId ? "true" : "false");
                     sb.Append(",\"reversed\":").Append(seam.Reversed ? "true" : "false");
                     sb.Append(",\"a\":");
-                    AppendPoints(sb, Outline.FlattenEdge(a, seam.A.Edge).Select(p => p + a.Origin));
+                    AppendPoints(sb, Outline.FlattenChain(a, seam.A.Edges).Select(p => p + a.Origin));
                     sb.Append(",\"b\":");
-                    AppendPoints(sb, Outline.FlattenEdge(b, seam.B.Edge).Select(p => p + b.Origin));
+                    AppendPoints(sb, Outline.FlattenChain(b, seam.B.Edges).Select(p => p + b.Origin));
                     sb.Append('}');
                 }
             }
@@ -1955,24 +2084,39 @@ public sealed class PatternEditor
             sb.Append(",\"").Append(name).Append("\":");
             AppendPoints(sb, Outline.FlattenEdge(piece, edge.Edge).Select(p => p + piece.Origin));
         }
+        void Chain(string name, EdgeChain? chain)
+        {
+            if (_uvMode || chain == null || chain.Edges.Count == 0 || Doc.FindPiece(chain.PieceId) is not { } piece)
+                return;
+            if (chain.Edges.Any(e => e < 0 || e >= piece.EdgeCount))
+                return;
+            sb.Append(",\"").Append(name).Append("\":");
+            AppendPoints(sb, Outline.FlattenChain(piece, chain.Edges).Select(p => p + piece.Origin));
+        }
         Edge("hover", _hoverEdge);
-        Edge("pending", _pendingEdge);
+        Chain("pending", _sewActive);
 
         if (!_uvMode && _tool == PatternTool.Sew)
         {
-            var chosen = SewSelection;
-            if (chosen.Count > 0)
+            var polylines = new List<IReadOnlyList<Vector2>>();
+            foreach (var chain in SewChains)
+            {
+                if (Doc.FindPiece(chain.PieceId) is { } piece && chain.Edges.Count > 0)
+                    polylines.Add(Outline.FlattenChain(piece, chain.Edges).Select(p => p + piece.Origin).ToList());
+            }
+            foreach (var edge in SewSelection)
+            {
+                if (Doc.FindPiece(edge.PieceId) is { } piece && edge.Edge >= 0 && edge.Edge < piece.EdgeCount)
+                    polylines.Add(Outline.FlattenEdge(piece, edge.Edge).Select(p => p + piece.Origin).ToList());
+            }
+            if (polylines.Count > 0)
             {
                 sb.Append(",\"sewSelection\":[");
-                bool firstEdge = true;
-                foreach (var edge in chosen)
+                for (int i = 0; i < polylines.Count; i++)
                 {
-                    if (Doc.FindPiece(edge.PieceId) is not { } piece || edge.Edge >= piece.EdgeCount)
-                        continue;
-                    if (!firstEdge)
+                    if (i > 0)
                         sb.Append(',');
-                    firstEdge = false;
-                    AppendPoints(sb, Outline.FlattenEdge(piece, edge.Edge).Select(p => p + piece.Origin));
+                    AppendPoints(sb, polylines[i]);
                 }
                 sb.Append(']');
             }
@@ -2001,12 +2145,18 @@ public sealed class PatternEditor
                 edges.AddRange(_measured.Where(m => _workspace.SelectedPieces.Contains(m.PieceId)));
             if (_hoverEdge != null)
                 edges.Add(_hoverEdge);
-            if (_pendingEdge != null)
-                edges.Add(_pendingEdge);
+            if (_sewActive != null && Doc.FindPiece(_sewActive.PieceId) is { } activePiece)
+            {
+                foreach (int edge in _sewActive.Edges)
+                    if (edge >= 0 && edge < activePiece.EdgeCount)
+                        edges.Add(new EdgeRef(_sewActive.PieceId, edge));
+            }
             if (_workspace.SelectedSeamId != null && Doc.Garments.SelectMany(g => g.Seams).FirstOrDefault(s => s.Id == _workspace.SelectedSeamId) is { } chosen)
             {
-                edges.Add(chosen.A);
-                edges.Add(chosen.B);
+                foreach (int edge in chosen.A.Edges)
+                    edges.Add(new EdgeRef(chosen.A.PieceId, edge));
+                foreach (int edge in chosen.B.Edges)
+                    edges.Add(new EdgeRef(chosen.B.PieceId, edge));
             }
             sb.Append(",\"measures\":[");
             bool firstMeasure = true;

@@ -288,9 +288,10 @@ Plain JSON, lengths in centimetres for patterns and metres for 3D placement:
 ```
 
 `curve` is the control point that bends the edge leaving that point. A seam joins `edge` *n* of one piece
-(the edge starting at point *n*, counting from 0) to an edge of another. A piece's optional `holes` are written
-like its `points`, run clockwise, and number their points on from the outline's. Anything left out gets a default,
-and the optional `drape` block (the simulated shape) can be deleted to return a piece to its flat placement.
+(the edge starting at point *n*, counting from 0) to an edge of another, or a run of consecutive `edges` to
+another run; a run is treated as one continuous edge. A piece's optional `holes` are written like its `points`,
+run clockwise, and number their points on from the outline's. Anything left out gets a default, and the optional
+`drape` block (the simulated shape) can be deleted to return a piece to its flat placement.
 
 ## Layout
 
