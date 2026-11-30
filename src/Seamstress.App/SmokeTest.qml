@@ -239,6 +239,20 @@ QtObject {
         check("right-click selects the piece under it", selection().kind === "pieces")
         contextMenu.popup()
         check("context menu opens", contextMenu.visible)
+        const existingSegmentIds = JSON.parse(App.layers()).filter(r => r.kind === "segment").map(r => r.id)
+        let segmentItem = null
+        for (let i = 0; i < contextMenu.count; i++) {
+            if (contextMenu.itemAt(i) && contextMenu.itemAt(i).text === "Convert selection to segment")
+                segmentItem = contextMenu.itemAt(i)
+        }
+        check("2D context menu offers enabled segment conversion", segmentItem !== null && segmentItem.enabled)
+        if (segmentItem)
+            segmentItem.triggered()
+        const segmentRows = JSON.parse(App.layers())
+        const createdSegment = segmentRows.find(r => r.kind === "segment" && r.selected && !existingSegmentIds.includes(r.id))
+        const linkedSegmentPieces = segmentRows.filter(r => r.kind === "piece" && createdSegment && r.segmentId === createdSegment.id)
+        check("2D context action creates and selects a segment", createdSegment !== undefined
+              && linkedSegmentPieces.length > 0 && linkedSegmentPieces.every(r => r.selected))
         contextMenu.close()
 
         // Normals: shown in the 3D view, inverted from Properties as one undo step.
