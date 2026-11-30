@@ -35,6 +35,12 @@ public sealed class Workspace
     /// <summary>The 2D reference image selected in the pattern view, if any.</summary>
     public string? SelectedReferenceId { get; private set; }
 
+    /// <summary>The segment currently selected for synchronized prototype editing, if any.</summary>
+    public string? SelectedSegmentId { get; private set; }
+
+    public PatternSegment? SelectedSegment => SelectedSegmentId == null ? null : Document.FindSegment(SelectedSegmentId);
+
+
     public string? SelectedColliderId { get; private set; }
 
     public string? ActiveGarmentId { get; private set; }
@@ -176,6 +182,7 @@ public sealed class Workspace
         SelectedSeamId = null;
         SelectedPoint = null;
         SelectedLayerId = null;
+        SelectedSegmentId = null;
         SelectedReferenceId = null;
         SelectedColliderId = null;
         PinSelection.Clear();
@@ -195,6 +202,7 @@ public sealed class Workspace
         SelectedSeamId = null;
         SelectedPoint = null;
         SelectedLayerId = null;
+        SelectedSegmentId = null;
         SelectedReferenceId = null;
         SelectedColliderId = null;
         if (additive)
@@ -455,6 +463,7 @@ public sealed class Workspace
     /// <summary>Selects a row of the layers panel: a garment, a group (with everything inside) or a piece.</summary>
     public void SelectLayer(string id, bool additive = false)
     {
+        SelectedSegmentId = null;
         if (Document.FindCollider(id) != null)
         {
             SelectCollider(id);
@@ -487,6 +496,215 @@ public sealed class Workspace
                 SelectedPieces.Add(piece.Id);
             SelectionChanged?.Invoke();
             return;
+        }
+
+    }
+    // ---------------------------------------------------------------- segments
+
+    public bool SelectSegment(string segmentId)
+    {
+        var segment = Document.FindSegment(segmentId);
+        if (segment == null)
+            return false;
+        SelectedSeamId = null;
+        SelectedPoint = null;
+        SelectedLayerId = null;
+        SelectedReferenceId = null;
+        SelectedColliderId = null;
+        SelectedSegmentId = segmentId;
+        SyncSegmentSelection();
+        ActiveGarmentId = Document.GarmentOfPiece(segment.PrototypePieceId)?.Id ?? ActiveGarmentId;
+        SelectionChanged?.Invoke();
+        return true;
+    }
+
+    public PatternSegment? ConvertPiecesToSegment(IEnumerable<string> pieceIds, string? prototypePieceId = null, string? name = null)
+    {
+        if (pieceIds == null)
+            return null;
+        var ids = pieceIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (ids.Count == 0)
+            return null;
+        PatternSegment? created = null;
+        History.Execute(ids.Count == 1 ? Lang.T("Link piece to segment") : Lang.T("Link pieces to segment"), doc =>
+        {
+            created = ConvertPiecesToSegment(doc, ids, prototypePieceId, name);
+        });
+        if (created == null)
+            return null;
+        SelectedSegmentId = created.Id;
+        SyncSegmentSelection();
+        SelectionChanged?.Invoke();
+        return Document.FindSegment(created.Id);
+    }
+
+    public bool DetachSegmentInstance(string pieceId)
+    {
+        bool detached = false;
+        History.Execute(Lang.T("Detach from segment"), doc =>
+        {
+            var piece = doc.FindPiece(pieceId);
+            if (piece == null)
+                return;
+            detached = DetachPieceFromSegment(doc, piece);
+        });
+        if (!detached)
+            return false;
+        if (SelectedSegmentId != null && Document.FindSegment(SelectedSegmentId) == null)
+            SelectedSegmentId = null;
+        SyncSegmentSelection();
+        SelectionChanged?.Invoke();
+        return true;
+    }
+
+    public bool ExecuteSegmentEdit(string segmentId, string description, Action<Document, PatternSegment, PatternPiece> mutate)
+    {
+        if (string.IsNullOrWhiteSpace(segmentId))
+            throw new ArgumentException("Segment id is required.", nameof(segmentId));
+        if (mutate == null)
+            throw new ArgumentNullException(nameof(mutate));
+        List<string>? affectedPieces = null;
+        bool modified = false;
+        History.Execute(description, doc =>
+        {
+            var segment = doc.FindSegment(segmentId);
+            if (segment == null)
+                return;
+            var prototype = doc.FindPiece(segment.PrototypePieceId);
+            if (prototype == null)
+            {
+                doc.Segments.Remove(segment);
+                return;
+            }
+            mutate(doc, segment, prototype);
+            var instances = doc.SegmentInstances(segment.Id).ToList();
+            affectedPieces = instances.Select(p => p.Id).ToList();
+            PropagateSegmentGeometry(instances, prototype);
+            modified = true;
+        });
+        if (affectedPieces != null)
+        {
+            foreach (var id in affectedPieces)
+            {
+                PinSelection.Remove(id);
+                _pinSelectionKeys.Remove(id);
+            }
+        }
+        return modified;
+    }
+
+    private bool SyncSegmentSelection()
+    {
+        if (SelectedSegmentId == null)
+            return false;
+        var segment = Document.FindSegment(SelectedSegmentId);
+        if (segment == null)
+        {
+            SelectedSegmentId = null;
+            SelectedPieces.Clear();
+            return true;
+        }
+        var ids = Document.SegmentInstances(segment.Id).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        if (ids.Count == 0)
+        {
+            SelectedSegmentId = null;
+            SelectedPieces.Clear();
+            return true;
+        }
+        if (ids.SetEquals(SelectedPieces))
+            return false;
+        SelectedPieces.Clear();
+        foreach (var id in ids)
+            SelectedPieces.Add(id);
+        return true;
+    }
+
+    private static PatternSegment? ConvertPiecesToSegment(Document doc, List<string> ids, string? prototypePieceId, string? requestedName)
+    {
+        var pieces = ids.Select(id => doc.FindPiece(id)).OfType<PatternPiece>().ToList();
+        if (pieces.Count == 0)
+            return null;
+        var prototype = pieces.FirstOrDefault(p => string.Equals(p.Id, prototypePieceId, StringComparison.Ordinal)) ?? pieces[0];
+        var segment = new PatternSegment
+        {
+            Name = ResolveSegmentName(doc, prototype, requestedName),
+            PrototypePieceId = prototype.Id,
+        };
+        foreach (var piece in pieces)
+            AttachPieceToSegment(doc, piece, segment);
+        if (!segment.InstanceIds.Contains(segment.PrototypePieceId))
+            segment.InstanceIds.Add(segment.PrototypePieceId);
+        doc.Segments.Add(segment);
+        return segment;
+    }
+
+    private static void AttachPieceToSegment(Document doc, PatternPiece piece, PatternSegment segment)
+    {
+        if (piece.SegmentId == segment.Id)
+            return;
+        DetachPieceFromSegment(doc, piece);
+        piece.SegmentId = segment.Id;
+        segment.InstanceIds.Add(piece.Id);
+    }
+
+    private static bool DetachPieceFromSegment(Document doc, PatternPiece piece)
+    {
+        if (piece.SegmentId == null)
+            return false;
+        var segment = doc.FindSegment(piece.SegmentId);
+        piece.SegmentId = null;
+        if (segment == null)
+            return true;
+        segment.InstanceIds.Remove(piece.Id);
+        CleanupSegment(doc, segment);
+        return true;
+    }
+
+    private static bool CleanupSegment(Document doc, PatternSegment segment)
+    {
+        foreach (var piece in doc.AllPieces().Where(p => p.SegmentId == segment.Id))
+            segment.InstanceIds.Add(piece.Id);
+        segment.InstanceIds.RemoveWhere(id => doc.FindPiece(id) == null);
+        if (segment.InstanceIds.Count == 0)
+        {
+            doc.Segments.Remove(segment);
+            return true;
+        }
+        if (!segment.InstanceIds.Contains(segment.PrototypePieceId) || doc.FindPiece(segment.PrototypePieceId) == null)
+        {
+            var replacement = segment.InstanceIds.Select(id => doc.FindPiece(id)).FirstOrDefault(p => p != null);
+            if (replacement != null)
+                segment.PrototypePieceId = replacement.Id;
+            else
+            {
+                doc.Segments.Remove(segment);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string ResolveSegmentName(Document doc, PatternPiece prototype, string? requestedName)
+    {
+        string trimmed = requestedName?.Trim() ?? string.Empty;
+        if (trimmed.Length > 0)
+            return trimmed;
+        return doc.UniqueName(Lang.F("{0} segment", prototype.Name));
+    }
+
+    private static void PropagateSegmentGeometry(IEnumerable<PatternPiece> instances, PatternPiece prototype)
+    {
+        foreach (var piece in instances)
+        {
+            if (piece.Id == prototype.Id)
+                continue;
+            piece.CopyGeometryFrom(prototype);
+            piece.ClearDrape();
+            piece.ClearPins();
         }
     }
 
@@ -532,6 +750,27 @@ public sealed class Workspace
                 changed = true;
             }
         }
+        foreach (var piece in Document.AllPieces())
+        {
+            if (piece.SegmentId != null && Document.FindSegment(piece.SegmentId) == null)
+            {
+                piece.SegmentId = null;
+                changed = true;
+            }
+        }
+        for (int i = Document.Segments.Count - 1; i >= 0; i--)
+        {
+            var segment = Document.Segments[i];
+            if (CleanupSegment(Document, segment))
+                changed = true;
+        }
+        if (SelectedSegmentId != null && Document.FindSegment(SelectedSegmentId) == null)
+        {
+            SelectedSegmentId = null;
+            changed = true;
+        }
+        if (SelectedSegmentId != null && SyncSegmentSelection())
+            changed = true;
         if (Document.FindGarment(ActiveGarmentId) == null)
         {
             ActiveGarmentId = Document.Garments.FirstOrDefault()?.Id;
@@ -854,6 +1093,16 @@ public sealed class Workspace
             if (g.FindGroup(id) is { } group)
                 group.Expanded = expanded;
         }
+        History.NotifyLiveChange();
+    }
+
+    /// <summary>Folding the synthetic Segments row is view state, not an undoable document edit.</summary>
+    public void SetSegmentsExpanded(string garmentId, bool expanded)
+    {
+        var garment = Document.FindGarment(garmentId);
+        if (garment == null || garment.SegmentsExpanded == expanded)
+            return;
+        garment.SegmentsExpanded = expanded;
         History.NotifyLiveChange();
     }
 

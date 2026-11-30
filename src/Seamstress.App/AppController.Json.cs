@@ -40,6 +40,24 @@ public partial class AppController
                 _workspace.SelectedLayerId == garment.Id, garment.Pieces.Count + garment.Groups.Count > 0, extra);
             if (!garment.Expanded)
                 continue;
+            var garmentSegments = doc.Segments
+                .Where(segment => doc.GarmentOfPiece(segment.PrototypePieceId)?.Id == garment.Id)
+                .ToList();
+            if (garmentSegments.Count > 0)
+            {
+                Row("segments:" + garment.Id, "segment-root", Lang.T("Segments"), 1, garment.Visible, garment.SegmentsExpanded,
+                    false, true, $",\"garment\":{Q(garment.Id)}");
+                if (garment.SegmentsExpanded)
+                {
+                    foreach (var segment in garmentSegments)
+                    {
+                        var instances = doc.SegmentInstances(segment.Id).Select(piece => piece.Id).ToArray();
+                        Row(segment.Id, "segment", segment.Name, 2, true, false,
+                            _workspace.SelectedSegmentId == segment.Id, false,
+                            $",\"garment\":{Q(garment.Id)},\"prototypePieceId\":{Q(segment.PrototypePieceId)},\"instanceIds\":{JsonSerializer.Serialize(instances)}");
+                    }
+                }
+            }
 
             var order = garment.OrderedLayerIds();
             void Children(string? parent, int depth)
@@ -62,7 +80,7 @@ public partial class AppController
                         continue;
                     var material = doc.FindMaterial(piece.MaterialId);
                     Row(piece.Id, "piece", piece.Name, depth, piece.Visible, false, _workspace.SelectedPieces.Contains(piece.Id), false,
-                        $",\"garment\":{Q(garment.Id)},\"groupId\":{Q(piece.GroupId)},\"color\":{Q(material?.Color ?? "#C8CED8")}");
+                        $",\"garment\":{Q(garment.Id)},\"groupId\":{Q(piece.GroupId)},\"color\":{Q(material?.Color ?? "#C8CED8")},\"segmentId\":{Q(piece.SegmentId)},\"locked\":{B(piece.SegmentId != null)}");
                 }
             }
             Children(null, 1);

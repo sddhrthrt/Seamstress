@@ -17,6 +17,9 @@ public sealed class Document
     public List<ReferenceImage> References { get; set; } = new();
 
     public List<CollisionForm> Colliders { get; set; } = new();
+    /// <summary>Segments coordinate shared geometry across pieces.</summary>
+    public List<PatternSegment> Segments { get; set; } = new();
+
 
     public Document Clone() => new()
     {
@@ -27,6 +30,7 @@ public sealed class Document
         Avatar = Avatar.Clone(),
         References = References.Select(r => r.Clone()).ToList(),
         Colliders = Colliders.Select(c => c.Clone()).ToList(),
+        Segments = Segments.Select(s => s.Clone()).ToList(),
     };
 
     public Garment? FindGarment(string? id) => Garments.FirstOrDefault(g => g.Id == id);
@@ -40,6 +44,49 @@ public sealed class Document
                 if (p.Id == id)
                     return p;
         return null;
+    }
+
+
+    public PatternSegment? FindSegment(string? id)
+        => id == null ? null : Segments.FirstOrDefault(s => s.Id == id);
+
+    public IEnumerable<PatternSegment> SegmentsOfPiece(string? pieceId)
+    {
+        if (pieceId == null)
+            yield break;
+        foreach (var segment in Segments)
+        {
+            if (segment.IncludesPiece(pieceId))
+                yield return segment;
+        }
+    }
+
+    public IEnumerable<PatternPiece> SegmentInstances(string? segmentId)
+    {
+        if (segmentId == null)
+            yield break;
+
+        var segment = FindSegment(segmentId);
+        if (segment == null)
+            yield break;
+
+        var yielded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in EnumerateCandidateIds(segment))
+        {
+            if (string.IsNullOrEmpty(id) || !yielded.Add(id))
+                continue;
+            var piece = FindPiece(id);
+            if (piece != null)
+                yield return piece;
+        }
+
+        static IEnumerable<string> EnumerateCandidateIds(PatternSegment segment)
+        {
+            if (!string.IsNullOrEmpty(segment.PrototypePieceId))
+                yield return segment.PrototypePieceId;
+            foreach (var id in segment.InstanceIds)
+                yield return id;
+        }
     }
 
     public Garment? GarmentOfPiece(string? pieceId)
@@ -61,6 +108,8 @@ public sealed class Document
         }
         foreach (var c in Colliders)
             used.Add(c.Name);
+        foreach (var segment in Segments)
+            used.Add(segment.Name);
         if (!used.Contains(baseName))
             return baseName;
         for (int i = 2; ; i++)
@@ -116,6 +165,7 @@ public sealed class Garment
     public string Name { get; set; } = "Garment";
     public bool Visible { get; set; } = true;
     public bool Expanded { get; set; } = true;
+    public bool SegmentsExpanded { get; set; } = true;
 
     /// <summary>When set, this garment is also simulated while another garment is the active one.</summary>
     public bool SimulateWithOthers { get; set; }
@@ -158,6 +208,7 @@ public sealed class Garment
         Id = Id,
         Name = Name,
         Visible = Visible,
+        SegmentsExpanded = SegmentsExpanded,
         Expanded = Expanded,
         SimulateWithOthers = SimulateWithOthers,
         ParticleDistance = ParticleDistance,
@@ -304,6 +355,8 @@ public sealed class PatternPiece
     public string Id { get; set; } = Document.NewId();
     public string Name { get; set; } = "Piece";
     public string? GroupId { get; set; }
+    /// <summary>Id of the segment governing this piece's geometry, or null when independent.</summary>
+    public string? SegmentId { get; set; }
     public bool Visible { get; set; } = true;
 
     /// <summary>Position of the piece's local origin in pattern space (cm).</summary>
@@ -354,6 +407,7 @@ public sealed class PatternPiece
         Id = Id,
         Name = Name,
         GroupId = GroupId,
+        SegmentId = SegmentId,
         Visible = Visible,
         Origin = Origin,
         Points = Points.Select(p => p.Clone()).ToList(),
@@ -431,6 +485,15 @@ public sealed class PatternPiece
     public bool InHole(int index) => index >= Points.Count;
 
     public IEnumerable<PatternPoint> AllPoints() => Holes.Aggregate((IEnumerable<PatternPoint>)Points, (all, hole) => all.Concat(hole));
+    public void CopyGeometryFrom(PatternPiece source)
+    {
+        if (source == null)
+            throw new ArgumentNullException(nameof(source));
+        Origin = source.Origin;
+        Points = source.Points.Select(p => p.Clone()).ToList();
+        Holes = source.Holes.Select(h => h.Select(p => p.Clone()).ToList()).ToList();
+    }
+
 
     public void ClearDrape()
     {

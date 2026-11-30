@@ -136,13 +136,30 @@ QtObject {
         App.groupSelection()
         let rows = JSON.parse(App.layers())
         check("group created", rows.filter(r => r.kind === "group").length === 1)
+        const segmentId = App.convertSelectedPiecesToSegment()
+        rows = JSON.parse(App.layers())
+        const segmentRow = rows.find(r => r.kind === "segment" && r.id === segmentId)
+        const segmentRoot = rows.find(r => r.kind === "segment-root")
+        check("segment appears under its garment", segmentId !== "" && segmentRow !== undefined && segmentRoot !== undefined
+              && segmentRoot.depth === 1 && segmentRow.depth === 2)
+        const linkedPieceRows = rows.filter(r => r.kind === "piece" && r.segmentId === segmentId)
+        check("segment row carries its prototype, instances, and piece locks", segmentRow !== undefined && segmentRow.prototypePieceId !== ""
+              && segmentRow.instanceIds.length === linkedPieceRows.length && linkedPieceRows.every(r => r.locked))
+        App.setSegmentsExpanded(rows.find(r => r.kind === "garment").id, false)
+        check("segment collapse hides its children", JSON.parse(App.layers()).every(r => r.kind !== "segment"))
+        App.setSegmentsExpanded(rows.find(r => r.kind === "garment").id, true)
+        const selectionRows = () => JSON.parse(App.layers())
+        check("segment selection highlights every instance", App.selectSegment(segmentId)
+              && selectionRows().find(r => r.kind === "segment" && r.id === segmentId).selected
+              && selectionRows().filter(r => r.kind === "piece" && r.segmentId === segmentId).every(r => r.selected))
+        rows = JSON.parse(App.layers())
+        App.selectLayer(rows.find(r => r.kind === "garment").id, false)
         App.rename(rows[0].id, "Test Garment")
         check("garment renamed", JSON.parse(App.layers())[0].name === "Test Garment")
         App.setVisible(rows[0].id, false)
         check("hidden garment leaves the 2D view", scene().pieces.length === 0)
         App.undo()
         check("undo shows it again", scene().pieces.length === 3)
-
         // UV view.
         App.uvMode = true
         check("uv mode", scene().mode === "uv" && scene().pieces.length === 3)

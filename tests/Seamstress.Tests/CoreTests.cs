@@ -325,6 +325,68 @@ public class DocumentTests
         Assert.Contains("\"at\": [", json);
     }
 
+
+    [Fact]
+    public void PatternPieceClonePreservesSegmentId()
+    {
+        var piece = new PatternPiece
+        {
+            Name = "Original",
+            SegmentId = Document.NewId(),
+        };
+        piece.Points.Add(new PatternPoint(0, 0));
+        piece.Points.Add(new PatternPoint(10, 0));
+        piece.Points.Add(new PatternPoint(10, 10));
+        piece.Points.Add(new PatternPoint(0, 10));
+
+        var clone = piece.Clone();
+
+        Assert.Equal(piece.SegmentId, clone.SegmentId);
+        Assert.NotSame(piece.Points, clone.Points);
+        clone.Points[0].Position = new Vector2(5, 5);
+        Assert.NotEqual(piece.Points[0].Position, clone.Points[0].Position);
+
+        clone.SegmentId = null;
+        Assert.NotNull(piece.SegmentId);
+        Assert.Null(clone.SegmentId);
+    }
+
+    [Fact]
+    public void SegmentHelpersIgnoreMissingPiecesAndDuplicates()
+    {
+        var doc = new Document();
+        var garment = new Garment();
+        var prototype = new PatternPiece { Name = "Prototype" };
+        var extra = new PatternPiece { Name = "Extra" };
+        garment.Pieces.Add(prototype);
+        garment.Pieces.Add(extra);
+        doc.Garments.Add(garment);
+
+        var ghostId = Document.NewId();
+        var segment = new PatternSegment
+        {
+            Id = Document.NewId(),
+            Name = "Test Segment",
+            PrototypePieceId = prototype.Id,
+        };
+        // Duplicate ids and a missing piece ensure helper skips invalid entries.
+        segment.InstanceIds.Add(prototype.Id);
+        segment.InstanceIds.Add(prototype.Id);
+        segment.InstanceIds.Add(ghostId);
+        doc.Segments.Add(segment);
+
+        var pieces = doc.SegmentInstances(segment.Id).ToList();
+        var ids = Assert.Single(pieces).Id;
+        Assert.Equal(prototype.Id, ids);
+
+        // Removing the prototype leaves no live pieces but lookups still hit by id.
+        garment.Pieces.Remove(prototype);
+        Assert.Empty(doc.SegmentInstances(segment.Id));
+        Assert.Single(doc.SegmentsOfPiece(prototype.Id));
+        Assert.Single(doc.SegmentsOfPiece(ghostId));
+        Assert.Empty(doc.SegmentsOfPiece(null));
+    }
+
     [Fact]
     public void GarmentThicknessOverridesPieceThickness()
     {

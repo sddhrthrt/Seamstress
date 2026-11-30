@@ -1071,6 +1071,10 @@ public partial class AppController : INotifyPropertyChanged
     public void SetVisible(string id, bool visible) => _workspace.SetVisible(id, visible);
     public void SetExpanded(string id, bool expanded) => _workspace.SetExpanded(id, expanded);
     public void SelectLayer(string id, bool additive) => _workspace.SelectLayer(id, additive);
+    public string ConvertSelectedPiecesToSegment()
+        => _workspace.ConvertPiecesToSegment(_workspace.SelectedPieces)?.Id ?? "";
+    public bool SelectSegment(string id) => _workspace.SelectSegment(id);
+    public void SetSegmentsExpanded(string garmentId, bool expanded) => _workspace.SetSegmentsExpanded(garmentId, expanded);
     public void DeleteLayer(string id) => _workspace.DeleteLayer(id);
 
     public void ReverseSeam()
