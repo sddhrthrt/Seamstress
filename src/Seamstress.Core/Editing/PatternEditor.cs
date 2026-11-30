@@ -466,6 +466,22 @@ public sealed class PatternEditor
         return null;
     }
 
+    /// <summary>
+    /// In segment mode, the topmost piece of the selected segment under the pointer, prototype included. Only its
+    /// placement moves; point editing still goes through the prototype (see <see cref="HitPiece"/>).
+    /// </summary>
+    private PatternPiece? HitSegmentPiece(Vector2 world)
+    {
+        if (_workspace.SelectedSegment is not { } segment)
+            return null;
+        foreach (var (_, piece) in VisiblePieces())
+        {
+            if (segment.IncludesPiece(piece.Id) && Outline.Contains(piece, world - piece.Origin))
+                return piece;
+        }
+        return null;
+    }
+
     public (PatternPiece Piece, int Index)? HitPoint(Vector2 world, float tolerance)
     {
         (PatternPiece, int)? best = null;
@@ -946,15 +962,19 @@ public sealed class PatternEditor
     {
         if (_workspace.SelectedSegment is { } segment)
         {
+            // A dragged child keeps its own placement while its points stay tied to the prototype.
+            if (Doc.FindPiece(_dragPiece) is { } dragged
+                && dragged.Id != segment.PrototypePieceId && segment.IncludesPiece(dragged.Id))
+            {
+                yield return dragged;
+                yield break;
+            }
             if (_workspace.SegmentTopologyMatches(segment.Id) && Doc.FindPiece(segment.PrototypePieceId) is { } prototype)
                 yield return prototype;
             yield break;
         }
         foreach (var piece in _workspace.SelectedPieceObjects())
-        {
-            if (piece.SegmentId == null)
-                yield return piece;
-        }
+            yield return piece;
     }
 
     /// <summary>Moves the pieces being dragged; Shift snaps the selection's reference point to the grid.</summary>
@@ -1008,6 +1028,7 @@ public sealed class PatternEditor
         _dragStart = _dragLast = world;
         _dragMoved = false;
         _drag = Drag.None;
+        _dragPiece = "";
         _onHandle = false;
         _piecesStarted = false;
 
@@ -1046,9 +1067,13 @@ public sealed class PatternEditor
                     if (_workspace.SelectedSegmentId != null)
                     {
                         var edge = HitPointEditEdge(world, tolerance);
-                        var piece = HitPiece(world) ?? edge?.Piece;
+                        // A child can be dragged to its own place; only the prototype is point-editable.
+                        var piece = HitSegmentPiece(world) ?? edge?.Piece;
                         if (piece != null)
+                        {
+                            _dragPiece = piece.Id;
                             _drag = Drag.Pieces;
+                        }
                         if (edge is { } clicked && clicked.Piece == piece)
                             Measure(new EdgeRef(clicked.Piece.Id, clicked.Edge));
                         else
@@ -1067,8 +1092,12 @@ public sealed class PatternEditor
                     {
                         if (!_workspace.SelectedPieces.Contains(regularPiece.Id) || additive)
                             _workspace.SelectPiece(regularPiece.Id, additive);
-                        if (regularPiece.SegmentId == null && _workspace.SelectedPieces.Contains(regularPiece.Id))
+                        // A linked piece moves by its placement; its points stay locked to the segment.
+                        if (_workspace.SelectedPieces.Contains(regularPiece.Id))
+                        {
+                            _dragPiece = regularPiece.Id;
                             _drag = Drag.Pieces;
+                        }
                     }
                     else if (HitReference(world) is { } reference)
                     {
@@ -1239,7 +1268,7 @@ public sealed class PatternEditor
             delta = world - _dragStart;
             switch (_drag)
             {
-                case Drag.Pieces: _workspace.History.Begin(_workspace.SelectedPieces.Count == 1 ? Lang.T("Move piece") : Lang.T("Move pieces")); break;
+                case Drag.Pieces: _workspace.History.Begin(_workspace.SelectedSegmentId != null || _workspace.SelectedPieces.Count == 1 ? Lang.T("Move piece") : Lang.T("Move pieces")); break;
                 case Drag.Point: _workspace.History.Begin(Lang.T("Move point")); break;
                 case Drag.Control:
                 case Drag.Bend: _workspace.History.Begin(Lang.T("Curve edge")); break;
@@ -1421,7 +1450,17 @@ public sealed class PatternEditor
             case Drag.ReferenceRotate:
                 if (_dragMoved)
                 {
-                    if (_workspace.SelectedSegmentId is { } segmentId)
+                    var segmentId = _workspace.SelectedSegmentId;
+                    // A child moved in segment mode changes only its placement, so it is an ordinary move step.
+                    bool childMoved = drag == Drag.Pieces
+                        && segmentId != null
+                        && Doc.FindSegment(segmentId) is { } segment
+                        && _dragPiece != segment.PrototypePieceId
+                        && Doc.FindPiece(_dragPiece) is { } moved
+                        && moved.SegmentId == segmentId;
+                    if (childMoved)
+                        _workspace.History.Commit();
+                    else if (segmentId != null)
                     {
                         if (_workspace.ExecuteSegmentEdit(segmentId, Lang.T("Edit segment"), static (_, _, _) => { }))
                             _workspace.History.Commit();
