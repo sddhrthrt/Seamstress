@@ -197,4 +197,24 @@ public class PolygonConstructionTests
         Assert.False(editor.ConstructionEnter());
         Assert.Equal(1, editor.DraftPointCount);
     }
+
+    [Fact]
+    public void SmokeSequencePlacesTheTypedCorner()
+    {
+        var editor = Editor(out var ws);
+        editor.PointerDown(new Vector2(0, 80), 1, false);
+        editor.PointerUp(new Vector2(0, 80));
+        editor.PointerDown(new Vector2(30, 80), 1, false);
+        editor.PointerUp(new Vector2(30, 80));
+        editor.PointerMove(new Vector2(30, 110), 1);
+        Assert.True(editor.ConstructionType("30"));
+        Assert.True(editor.ConstructionTab());
+        Assert.True(editor.ConstructionType("90"));
+        Assert.True(editor.ConstructionEnter());
+        editor.PointerDown(new Vector2(0, 110), 1, false);
+        editor.PointerUp(new Vector2(0, 110));
+        editor.Confirm();
+
+        Assert.Contains(WorldPoints(ws), p => Vector2.Distance(p, new Vector2(30, 110)) < 0.01f);
+    }
 }

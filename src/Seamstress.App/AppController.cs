@@ -68,7 +68,11 @@ public partial class AppController : INotifyPropertyChanged
         ClothSolver.GpuWithSelfCollision = gpu == "1";
         _workspace.History.Changed += OnDocumentChanged;
         _workspace.SelectionChanged += OnDocumentChanged;
-        _editor.Changed += () => SceneRevision++;
+        _editor.Changed += () =>
+        {
+            SceneRevision++;
+            Notify(nameof(ConstructionTyping));
+        };
         _editor.CutMade += outcome =>
         {
             StatusText = outcome.Problem ?? (outcome.SourcePieces == 1
@@ -468,6 +472,15 @@ public partial class AppController : INotifyPropertyChanged
             Notify();
         }
     }
+
+    /// <summary>True while a polygon construction field has the keyboard.</summary>
+    public bool ConstructionTyping => _editor.ConstructionTyping;
+
+    public bool ConstructionType(string text) => _editor.ConstructionType(text);
+    public bool ConstructionTab() => _editor.ConstructionTab();
+    public bool ConstructionBackspace() => _editor.ConstructionBackspace();
+    public bool ConstructionEnter() => _editor.ConstructionEnter();
+    public bool ConstructionEscape() => _editor.ConstructionEscape();
 
     public void PointerDown(double x, double y, double tolerance, bool additive)
         => _editor.PointerDown(new Vector2((float)x, (float)y), (float)tolerance, additive);

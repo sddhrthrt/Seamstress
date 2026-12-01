@@ -61,9 +61,31 @@ QtObject {
 
         // Polygon tool and point editing.
         App.tool = "Polygon"
-        for (const p of [[0, 80], [30, 80], [30, 110], [0, 110]]) { App.pointerDown(p[0], p[1], 1, false); App.pointerUp(p[0], p[1]) }
+        for (const p of [[0, 80], [30, 80]]) { App.pointerDown(p[0], p[1], 1, false); App.pointerUp(p[0], p[1]) }
+        App.pointerMove(30, 110, 1)
+        App.constructionType("30")
+        const guideDistance = scene().construction
+        check("construction distance typed", guideDistance && guideDistance.field === "distance"
+              && guideDistance.distanceText === "30")
+        App.constructionTab()
+        App.constructionType("90")
+        const guideAngle = scene().construction
+        check("construction angle typed", guideAngle && guideAngle.field === "angle" && guideAngle.angleText === "90"
+              && Math.abs(guideAngle.interiorAngle - 90) < 0.1 && App.constructionTyping)
+        App.constructionEnter()
+        const afterPlace = scene().construction
+        check("construction point placed", !App.constructionTyping && afterPlace
+              && afterPlace.distanceText === "" && afterPlace.angleText === "")
+        App.pointerDown(0, 110, 1, false); App.pointerUp(0, 110)
         App.confirmTool()
         check("polygon piece added", scene().pieces.length === 3)
+        const builtPolygon = scene().pieces[2]
+        const typedY = 80 + 30 * (App.imperial ? 2.54 : 1)
+        let hasTypedCorner = false
+        for (let i = 0; i + 1 < builtPolygon.outline.length; i += 2)
+            if (Math.abs(builtPolygon.outline[i] - 30) < 0.01 && Math.abs(builtPolygon.outline[i + 1] - typedY) < 0.01)
+                hasTypedCorner = true
+        check("typed polygon corner placed", hasTypedCorner)
         App.tool = "EditPoints"
         App.doubleClick(15, 80, 1, false)
         check("point inserted on edge", scene().pieces[2].points.length === 10)

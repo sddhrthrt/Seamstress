@@ -6,12 +6,12 @@
 - **Acceptance:** first dot has no guide; first side distance only; interior angle tracked from the acute side and kept; typed angle `[0, 360)` verbatim; typed distance exact; Enter/click place; state clears after placement.
 - **Verification:** `PolygonConstructionTests` covers the guide, tracked/reflex angle, exact distance, imperial conversion, click/Enter placement, Tab/Backspace/Esc, and invalid input; full non-localization suite passed (232 tests).
 
-## Stage 2 – QML popup and key routing (Status: in progress)
+## Stage 2 – QML popup and key routing (Status: ✅ Complete)
 - **Scope:** `PatternView.qml` key handling and popup at the previous dot, `Main.qml` shortcut suppression, `AppController` construction API/property notifications.
 - **Acceptance:** typing digits/Tab/Enter/Backspace/Esc works from the 2D view; popup shows distance and interior angle; side marker; typed fields highlighted; shortcuts do not fire while typing.
-- **Verification:** core keyboard tests and a focused UI smoke run.
+- **Verification:** core keyboard tests and the UI smoke pass both cover distance → Tab → angle → Enter; the smoke check is unit-aware (imperial input converts). The smoke harness prints `smoke test passed`/`FAILED` but leaves the app open; the run wrapper waits for that marker and then stops the app.
 
-## Stage 3 – Smoke, localization, docs (Status: pending)
+## Stage 3 – Smoke, localization, docs (Status: in progress)
 - **Scope:** smoke assertions for typed construction, catalog entries, user guide section, final full test and smoke run.
 - **Acceptance:** smoke covers distance → Tab → angle → Enter; catalogs complete for new strings; guide documents the transient behavior.
 - **Verification:** `dotnet test` (non-localization) and `./build.sh run --smoke`.

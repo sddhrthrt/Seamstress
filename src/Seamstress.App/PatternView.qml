@@ -47,7 +47,23 @@ Item {
     function lengthText(cm) { return App.imperial ? (cm / 2.54).toFixed(2) + " in" : cm.toFixed(1) + " cm" }
 
     // Shift keeps proportions in the drawing tools; follow the key itself so the shape reacts without a mouse move.
-    Keys.onPressed: (e) => { if (e.key === Qt.Key_Shift) App.constrain = true }
+    // While a polygon is being drawn, digits and editing keys belong to the construction fields.
+    Keys.onPressed: (e) => {
+        if (e.key === Qt.Key_Shift) { App.constrain = true; return }
+        if (root.scene.tool !== "Polygon" || !root.scene.draft)
+            return
+        if (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab) {
+            if (App.constructionTab()) e.accepted = true
+        } else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
+            if (App.constructionEnter()) e.accepted = true
+        } else if (e.key === Qt.Key_Backspace) {
+            if (App.constructionBackspace()) e.accepted = true
+        } else if (e.key === Qt.Key_Escape) {
+            if (App.constructionEscape()) e.accepted = true
+        } else if (e.text.length === 1 && /[0-9.,]/.test(e.text)) {
+            if (App.constructionType(e.text)) e.accepted = true
+        }
+    }
     Keys.onReleased: (e) => { if (e.key === Qt.Key_Shift) App.constrain = false }
 
     function refresh() {
@@ -220,6 +236,65 @@ Item {
             ctx.beginPath(); ctx.roundedRect(Math.round(px - w / 2) + 0.5, Math.round(py - 9) + 0.5, w, 18, 4, 4); ctx.fill(); ctx.stroke()
             ctx.fillStyle = App.themeAnnotationFill
             ctx.fillText(text, px, py + 4)
+        }
+
+        // The Polygon construction read-out: distance and interior angle at the previous dot.
+        function constructionGuide(ctx, g) {
+            if (!g)
+                return
+            const ax = root.sx(g.anchor[0]), ay = root.sy(g.anchor[1])
+            let nx = 0, ny = -1
+            if (g.previous) {
+                const px = root.sx(g.previous[0]), py = root.sy(g.previous[1])
+                const sx = ax - px, sy = ay - py
+                const vx = root.sx(g.preview[0]) - ax, vy = root.sy(g.preview[1]) - ay
+                let cx = -sy, cy = sx
+                if (cx * vx + cy * vy < 0) { cx = -cx; cy = -cy }
+                const len = Math.hypot(cx, cy)
+                if (len > 1e-3) { nx = cx / len; ny = cy / len }
+            }
+            const hasAngle = g.previous !== undefined
+            const distanceText = (g.field === "distance" && g.distanceText.length > 0
+                ? g.distanceText : root.lengthText(g.distance))
+                + (g.field === "distance" ? "|" : "")
+            const angleValue = g.field === "angle" && g.angleText.length > 0
+                ? g.angleText : (g.interiorAngle !== undefined ? g.interiorAngle.toFixed(1) : "")
+            const angleText = hasAngle
+                ? angleValue + "°  " + (g.trackedSide > 0 ? "↰" : "↱") + (g.field === "angle" ? "|" : "")
+                : ""
+            const labelDistance = root.tr("Distance")
+            const labelAngle = root.tr("Angle")
+            const hint = hasAngle ? root.tr("Tab: distance/angle   Enter/click: place") : root.tr("Enter/click: place")
+            ctx.font = "bold 11px sans-serif"
+            const w1 = ctx.measureText(labelDistance + "  " + distanceText).width
+            const w2 = hasAngle ? ctx.measureText(labelAngle + "  " + angleText).width : 0
+            const w3 = ctx.measureText(hint).width
+            const w = Math.max(w1, w2, w3) + 24
+            const rowH = 18
+            const rows = hasAngle ? 3 : 2
+            const h = rows * rowH + 12
+            let x = ax + nx * (w / 2 + 16) - w / 2
+            let y = ay + ny * (h / 2 + 16) - h / 2
+            x = Math.max(6, Math.min(root.width - w - 6, x))
+            y = Math.max(6, Math.min(root.height - h - 6, y))
+            ctx.fillStyle = Qt.rgba(0.07, 0.07, 0.09, 0.92)
+            ctx.strokeStyle = App.themeAnnotation
+            ctx.lineWidth = 1
+            ctx.beginPath(); ctx.roundedRect(Math.round(x) + 0.5, Math.round(y) + 0.5, w, h, 5, 5); ctx.fill(); ctx.stroke()
+            const activeRow = g.field === "distance" ? 0 : g.field === "angle" ? 1 : -1
+            if (activeRow >= 0) {
+                ctx.fillStyle = Qt.rgba(1, 1, 1, 0.08)
+                ctx.beginPath(); ctx.roundedRect(Math.round(x) + 4.5, Math.round(y) + 4 + activeRow * rowH, w - 9, rowH, 3, 3); ctx.fill()
+            }
+            ctx.textAlign = "left"
+            ctx.font = "bold 11px sans-serif"
+            ctx.fillStyle = App.themeAnnotationFill
+            ctx.fillText(labelDistance + "  " + distanceText, x + 12, y + 6 + 13)
+            if (hasAngle)
+                ctx.fillText(labelAngle + "  " + angleText, x + 12, y + 6 + rowH + 13)
+            ctx.font = "10px sans-serif"
+            ctx.fillStyle = App.themeLabelDim
+            ctx.fillText(hint, x + 12, y + 6 + (hasAngle ? 2 : 1) * rowH + 12)
         }
 
         function withAlpha(hex, alpha) {
@@ -465,8 +540,10 @@ Item {
             }
             for (let i = 0; s.measures && i < s.measures.length; i += 5)
                 measure(ctx, s.measures[i], s.measures[i + 1], root.lengthText(s.measures[i + 2]), s.measures[i + 3], s.measures[i + 4])
-            for (let i = 0; s.draftMeasures && i < s.draftMeasures.length; i += 3)
-                measure(ctx, s.draftMeasures[i], s.draftMeasures[i + 1], root.lengthText(s.draftMeasures[i + 2]), 0, 0)
+            const draftMeasures = s.draftMeasures || []
+            const draftLimit = s.construction ? Math.max(0, draftMeasures.length - 3) : draftMeasures.length
+            for (let i = 0; i < draftLimit; i += 3)
+                measure(ctx, draftMeasures[i], draftMeasures[i + 1], root.lengthText(draftMeasures[i + 2]), 0, 0)
             if (s.draftSize)
                 measure(ctx, s.draftSize[0], s.draftSize[1], root.lengthText(s.draftSize[2]) + "  ×  " + root.lengthText(s.draftSize[3]), 0, 0)
             if (s.inset && s.inset.label)
@@ -497,6 +574,8 @@ Item {
                             root.lengthText(s.ruler[4]) + "   " + angle.toFixed(0) + "°", -uy, -ux)
                 }
             }
+            if (s.construction)
+                constructionGuide(ctx, s.construction)
 
             // The selected reference image's frame and handles, above the pattern so they stay reachable.
             if (!root.uv && App.showReferences) {
