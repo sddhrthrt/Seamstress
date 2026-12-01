@@ -86,10 +86,10 @@ public static class Templates
         garment.Pieces.Add(back);
 
         // The back piece faces away from the viewer, so its left edges meet the front's right edges.
-        garment.Seams.Add(new Seam { A = new EdgeRef(front.Id, 1), B = new EdgeRef(back.Id, 7) });
-        garment.Seams.Add(new Seam { A = new EdgeRef(front.Id, 7), B = new EdgeRef(back.Id, 1) });
-        garment.Seams.Add(new Seam { A = new EdgeRef(front.Id, 3), B = new EdgeRef(back.Id, 5) });
-        garment.Seams.Add(new Seam { A = new EdgeRef(front.Id, 5), B = new EdgeRef(back.Id, 3) });
+        garment.Seams.Add(new Seam { A = EdgeChain.Single(front.Id, 1), B = EdgeChain.Single(back.Id, 7) });
+        garment.Seams.Add(new Seam { A = EdgeChain.Single(front.Id, 7), B = EdgeChain.Single(back.Id, 1) });
+        garment.Seams.Add(new Seam { A = EdgeChain.Single(front.Id, 3), B = EdgeChain.Single(back.Id, 5) });
+        garment.Seams.Add(new Seam { A = EdgeChain.Single(front.Id, 5), B = EdgeChain.Single(back.Id, 3) });
 
         if (sleeves)
         {
@@ -114,11 +114,11 @@ public static class Templates
                     Curvature = 150,
                 };
                 garment.Pieces.Add(sleeve);
-                garment.Seams.Add(new Seam { A = new EdgeRef(sleeve.Id, 1), B = new EdgeRef(sleeve.Id, 4) });
+                garment.Seams.Add(new Seam { A = EdgeChain.Single(sleeve.Id, 1), B = EdgeChain.Single(sleeve.Id, 4) });
                 // On the +X arm the pattern's right half ends up at the back; on the -X arm it ends up in front.
                 var (first, second) = side == 0 ? (back, front) : (front, back);
-                garment.Seams.Add(new Seam { A = new EdgeRef(sleeve.Id, 2), B = new EdgeRef(first.Id, 6) });
-                garment.Seams.Add(new Seam { A = new EdgeRef(sleeve.Id, 3), B = new EdgeRef(second.Id, 2) });
+                garment.Seams.Add(new Seam { A = EdgeChain.Single(sleeve.Id, 2), B = EdgeChain.Single(first.Id, 6) });
+                garment.Seams.Add(new Seam { A = EdgeChain.Single(sleeve.Id, 3), B = EdgeChain.Single(second.Id, 2) });
             }
         }
         return garment;
@@ -148,8 +148,8 @@ public static class Templates
         back.Placement = new Placement { Position = new Vector3(0, waistY, BodyCentreZ - 0.19f), Rotation = new Vector3(0, 180, 0) };
         garment.Pieces.Add(front);
         garment.Pieces.Add(back);
-        garment.Seams.Add(new Seam { A = new EdgeRef(front.Id, 1), B = new EdgeRef(back.Id, 3) });
-        garment.Seams.Add(new Seam { A = new EdgeRef(front.Id, 3), B = new EdgeRef(back.Id, 1) });
+        garment.Seams.Add(new Seam { A = EdgeChain.Single(front.Id, 1), B = EdgeChain.Single(back.Id, 3) });
+        garment.Seams.Add(new Seam { A = EdgeChain.Single(front.Id, 3), B = EdgeChain.Single(back.Id, 1) });
         return garment;
     }
 }

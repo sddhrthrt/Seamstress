@@ -21,6 +21,11 @@ QtObject {
 
     function scene() { return JSON.parse(App.patternScene()) }
     function selection() { return JSON.parse(App.selection()) }
+    function localPoints(piece) { return piece.points.map((value, index) => value - piece.origin[index % 2]) }
+    function sameLocalShape(a, b) {
+        const ap = localPoints(a), bp = localPoints(b)
+        return ap.length === bp.length && ap.every((value, index) => Math.abs(value - bp[index]) < 0.01)
+    }
 
     function run() {
         App.log("smoke test")
@@ -36,6 +41,7 @@ QtObject {
         App.pointerDown(40, 30, 1, false); App.pointerUp(40, 30)
         check("first edge pending", scene().pending !== undefined)
         App.pointerDown(60, 30, 1, false); App.pointerUp(60, 30)
+        App.confirmTool()
         check("seam created", scene().seams.length === 1)
         // Shift in Edit Points snaps to the squares the 2D view is showing.
         check("2D grid step reaches the editor", Math.abs(App.patternGridStep - patternView.gridLevel()[0]) < 1e-6)
@@ -55,9 +61,33 @@ QtObject {
 
         // Polygon tool and point editing.
         App.tool = "Polygon"
-        for (const p of [[0, 80], [30, 80], [30, 110], [0, 110]]) { App.pointerDown(p[0], p[1], 1, false); App.pointerUp(p[0], p[1]) }
+        for (const p of [[0, 80], [30, 80]]) { App.pointerDown(p[0], p[1], 1, false); App.pointerUp(p[0], p[1]) }
+        App.pointerMove(30, 110, 1)
+        App.constructionType("30")
+        const guideDistance = scene().construction
+        check("construction distance typed", guideDistance && guideDistance.field === "distance"
+              && guideDistance.distanceText === "30" && guideDistance.cursor
+              && Math.abs(guideDistance.cursor[0] - 30) < 0.01
+              && Math.abs(guideDistance.cursor[1] - 110) < 0.01)
+        App.constructionTab()
+        App.constructionType("90")
+        const guideAngle = scene().construction
+        check("construction angle typed", guideAngle && guideAngle.field === "angle" && guideAngle.angleText === "90"
+              && Math.abs(guideAngle.interiorAngle - 90) < 0.1 && App.constructionTyping)
+        App.constructionEnter()
+        const afterPlace = scene().construction
+        check("construction point placed", !App.constructionTyping && afterPlace
+              && afterPlace.distanceText === "" && afterPlace.angleText === "")
+        App.pointerDown(0, 110, 1, false); App.pointerUp(0, 110)
         App.confirmTool()
         check("polygon piece added", scene().pieces.length === 3)
+        const builtPolygon = scene().pieces[2]
+        const typedY = 80 + 30 * (App.imperial ? 2.54 : 1)
+        let hasTypedCorner = false
+        for (let i = 0; i + 1 < builtPolygon.outline.length; i += 2)
+            if (Math.abs(builtPolygon.outline[i] - 30) < 0.01 && Math.abs(builtPolygon.outline[i + 1] - typedY) < 0.01)
+                hasTypedCorner = true
+        check("typed polygon corner placed", hasTypedCorner)
         App.tool = "EditPoints"
         App.doubleClick(15, 80, 1, false)
         check("point inserted on edge", scene().pieces[2].points.length === 10)
@@ -132,17 +162,127 @@ QtObject {
         App.undo()
 
         // Layers.
-        App.selectAll()
+        const segmentSourceIds = scene().pieces.slice(0, 2).map(p => p.id)
+        App.selectLayer(segmentSourceIds[0], false)
+        App.selectLayer(segmentSourceIds[1], true)
         App.groupSelection()
         let rows = JSON.parse(App.layers())
         check("group created", rows.filter(r => r.kind === "group").length === 1)
+        const segmentId = App.convertSelectedPiecesToSegment()
+        rows = JSON.parse(App.layers())
+        const segmentRow = rows.find(r => r.kind === "segment" && r.id === segmentId)
+        const segmentRoot = rows.find(r => r.kind === "segment-root")
+        check("segment appears under its garment", segmentId !== "" && segmentRow !== undefined && segmentRoot !== undefined
+              && segmentRoot.depth === 1 && segmentRow.depth === 2)
+        const linkedPieceRows = rows.filter(r => r.kind === "piece" && r.segmentId === segmentId)
+        const prototypeRow = linkedPieceRows.find(r => r.id === segmentRow.prototypePieceId)
+        check("segment row carries prototype, instances, and edit locks", segmentRow !== undefined && prototypeRow !== undefined
+              && segmentRow.instanceIds.length === linkedPieceRows.length && prototypeRow.prototype && prototypeRow.editable && !prototypeRow.locked
+              && linkedPieceRows.filter(r => r.id !== prototypeRow.id).every(r => r.locked && !r.editable))
+        App.setSegmentsExpanded(rows.find(r => r.kind === "garment").id, false)
+        check("segment collapse hides its children", JSON.parse(App.layers()).every(r => r.kind !== "segment"))
+        App.setSegmentsExpanded(rows.find(r => r.kind === "garment").id, true)
+        const selectionRows = () => JSON.parse(App.layers())
+        const segmentSelected = App.selectSegment(segmentId)
+        const highlightedRows = selectionRows().filter(r => r.kind === "piece" && r.segmentId === segmentId)
+        const highlightedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+        check("segment selection highlights children without selecting them", segmentSelected
+              && selectionRows().find(r => r.kind === "segment" && r.id === segmentId).selected
+              && highlightedRows.length === segmentRow.instanceIds.length
+              && highlightedRows.every(r => r.highlighted && !r.selected)
+              && highlightedScene.length === segmentRow.instanceIds.length
+              && highlightedScene.every(p => p.highlighted && !p.selected && p.prototype === (p.id === segmentRow.prototypePieceId)
+                                             && p.editable === p.prototype))
+        const prototype = scene().pieces.find(p => p.id === segmentRow.prototypePieceId)
+        const geometryBefore = {}, originsBefore = {}
+        for (const piece of highlightedScene) {
+            geometryBefore[piece.id] = localPoints(piece).join(",")
+            originsBefore[piece.id] = piece.origin.join(",")
+        }
+        App.tool = "EditPoints"
+        App.pointerDown(prototype.points[0], prototype.points[1], 1, false)
+        App.pointerMove(prototype.points[0] + 8, prototype.points[1], 1)
+        App.pointerUp(prototype.points[0] + 8, prototype.points[1])
+        const geometryAfter = {}
+        const editedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+        for (const piece of editedScene)
+            geometryAfter[piece.id] = localPoints(piece).join(",")
+        const editedPrototype = editedScene.find(p => p.id === segmentRow.prototypePieceId)
+        const rowsAfterEdit = selectionRows()
+        check("segment point edit propagates without moving children", localPoints(editedPrototype).join(",") !== geometryBefore[prototype.id]
+              && editedScene.every(p => sameLocalShape(p, editedPrototype) && p.origin.join(",") === originsBefore[p.id])
+              && rowsAfterEdit.find(r => r.kind === "segment" && r.id === segmentId).selected
+              && rowsAfterEdit.filter(r => r.kind === "piece" && r.segmentId === segmentId).every(r => r.highlighted && !r.selected))
+        App.undo()
+        const restoredScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+        check("undo restores every segment instance", restoredScene.every(p => localPoints(p).join(",") === geometryBefore[p.id]
+              && p.origin.join(",") === originsBefore[p.id]))
+        App.redo()
+        const redoneScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+        check("redo reapplies geometry without moving children", redoneScene.every(p => localPoints(p).join(",") === geometryAfter[p.id]
+              && p.origin.join(",") === originsBefore[p.id]))
+        App.undo()
+        App.tool = "TransformPoints"
+        App.pointerDown(prototype.points[0], prototype.points[1], 1, false)
+        App.pointerMove(prototype.points[0] + 8, prototype.points[1], 1)
+        App.pointerUp(prototype.points[0] + 8, prototype.points[1])
+        const transformedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+        const transformedPrototype = transformedScene.find(p => p.id === segmentRow.prototypePieceId)
+        check("transform point edit propagates to segment instances", localPoints(transformedPrototype).join(",") !== geometryBefore[prototype.id]
+              && transformedScene.every(p => sameLocalShape(p, transformedPrototype) && p.origin.join(",") === originsBefore[p.id]))
+        App.undo()
+        check("undo restores transformed segment geometry", scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+              .every(p => localPoints(p).join(",") === geometryBefore[p.id] && p.origin.join(",") === originsBefore[p.id]))
+        App.tool = "EditPoints"
+        const segmentPrototype = scene().pieces.find(p => p.id === segmentRow.prototypePieceId)
+        const segmentEdgeX = (segmentPrototype.points[0] + segmentPrototype.points[2]) / 2
+        const segmentEdgeY = (segmentPrototype.points[1] + segmentPrototype.points[3]) / 2
+        App.doubleClick(segmentEdgeX, segmentEdgeY, 1, false)
+        const insertedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+        const insertedPrototype = insertedScene.find(p => p.id === segmentRow.prototypePieceId)
+        check("segment point insertion propagates", insertedPrototype.points.length === segmentPrototype.points.length + 2
+              && insertedScene.every(p => sameLocalShape(p, insertedPrototype) && p.origin.join(",") === originsBefore[p.id]))
+        App.undo()
+        check("undo removes the point from every segment instance", scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+              .every(p => localPoints(p).join(",") === geometryBefore[p.id] && p.origin.join(",") === originsBefore[p.id]))
+        App.tool = "Select"
+        App.tool = "EditPoints"
+        const deletePrototype = scene().pieces.find(p => p.id === segmentRow.prototypePieceId)
+        App.pointerDown(deletePrototype.points[0], deletePrototype.points[1], 1, false)
+        App.pointerUp(deletePrototype.points[0], deletePrototype.points[1])
+        App.deleteSelection()
+        const deletedScene = scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+        const deletedPrototype = deletedScene.find(p => p.id === segmentRow.prototypePieceId)
+        check("segment point deletion propagates", deletedPrototype.points.length === deletePrototype.points.length - 2
+              && deletedScene.every(p => sameLocalShape(p, deletedPrototype) && p.origin.join(",") === originsBefore[p.id]))
+        App.undo()
+        check("undo restores deleted segment points", scene().pieces.filter(p => segmentRow.instanceIds.includes(p.id))
+              .every(p => localPoints(p).join(",") === geometryBefore[p.id] && p.origin.join(",") === originsBefore[p.id]))
+        App.tool = "Select"
+        App.selectLayer(prototype.id, false)
+        const independentBefore = localPoints(scene().pieces.find(p => p.id === prototype.id)).join(",")
+        App.tool = "EditPoints"
+        App.pointerDown(prototype.points[0], prototype.points[1], 1, false)
+        App.pointerMove(prototype.points[0] + 8, prototype.points[1], 1)
+        App.pointerUp(prototype.points[0] + 8, prototype.points[1])
+        const independentRows = selectionRows()
+        const independentPiece = scene().pieces.find(p => p.id === prototype.id)
+        check("linked piece stays read-only outside segment mode", localPoints(independentPiece).join(",") === independentBefore
+              && independentPiece.origin.join(",") === originsBefore[prototype.id]
+              && independentRows.find(r => r.kind === "piece" && r.id === prototype.id).selected
+              && independentRows.find(r => r.kind === "piece" && r.id === prototype.id).locked)
+        App.tool = "Select"
+        App.undo()
+        check("smoke segment setup undoes cleanly", JSON.parse(App.layers()).every(r => r.kind !== "segment")
+              && scene().pieces.every(p => !p.locked))
+        rows = JSON.parse(App.layers())
+        App.selectLayer(rows.find(r => r.kind === "garment").id, false)
         App.rename(rows[0].id, "Test Garment")
         check("garment renamed", JSON.parse(App.layers())[0].name === "Test Garment")
         App.setVisible(rows[0].id, false)
         check("hidden garment leaves the 2D view", scene().pieces.length === 0)
         App.undo()
         check("undo shows it again", scene().pieces.length === 3)
-
         // UV view.
         App.uvMode = true
         check("uv mode", scene().mode === "uv" && scene().pieces.length === 3)
@@ -222,7 +362,27 @@ QtObject {
         check("right-click selects the piece under it", selection().kind === "pieces")
         contextMenu.popup()
         check("context menu opens", contextMenu.visible)
+        const existingSegmentIds = JSON.parse(App.layers()).filter(r => r.kind === "segment").map(r => r.id)
+        let segmentItem = null
+        for (let i = 0; i < contextMenu.count; i++) {
+            if (contextMenu.itemAt(i) && contextMenu.itemAt(i).text === "Convert selection to segment")
+                segmentItem = contextMenu.itemAt(i)
+        }
+        check("2D context menu offers enabled segment conversion", segmentItem !== null && segmentItem.enabled)
+        if (segmentItem)
+            segmentItem.triggered()
+        const segmentRows = JSON.parse(App.layers())
+        const createdSegment = segmentRows.find(r => r.kind === "segment" && r.selected && !existingSegmentIds.includes(r.id))
+        const linkedSegmentPieces = segmentRows.filter(r => r.kind === "piece" && createdSegment && r.segmentId === createdSegment.id)
+        check("2D context action creates and selects a segment", createdSegment !== undefined
+              && linkedSegmentPieces.length > 0 && linkedSegmentPieces.every(r => r.highlighted && !r.selected))
         contextMenu.close()
+        if (createdSegment) {
+            App.undo()
+            App.selectLayer(createdSegment.prototypePieceId, false)
+        }
+        check("undoing context conversion restores a piece", createdSegment !== undefined
+              && selection().kind === "pieces" && JSON.parse(App.layers()).every(r => r.kind !== "segment"))
 
         // Normals: shown in the 3D view, inverted from Properties as one undo step.
         viewport.showNormals = true
@@ -412,6 +572,16 @@ QtObject {
         check("garment inflation set", JSON.parse(App.selection()).garment.inflation === 50)
         App.setGarmentInflation(0)
         check("garment inflation cleared", JSON.parse(App.selection()).garment.inflation === 0)
+        const finalPiece = JSON.parse(App.layers()).find(r => r.kind === "piece")
+        if (finalPiece)
+            App.selectLayer(finalPiece.id, false)
+        const finalSegmentId = finalPiece ? App.convertSelectedPiecesToSegment() : ""
+        const finalSegmentSelected = App.selectSegment(finalSegmentId)
+        const finalRows = JSON.parse(App.layers())
+        const linkedRows = finalRows.filter(r => r.kind === "piece" && r.segmentId === finalSegmentId)
+        check("smoke leaves one selected segment", finalSegmentSelected
+              && finalRows.some(r => r.kind === "segment" && r.id === finalSegmentId && r.selected)
+              && linkedRows.length === 1 && linkedRows[0].highlighted && !linkedRows[0].selected && linkedRows[0].prototype && linkedRows[0].editable && !linkedRows[0].locked)
         App.log(failures === 0 ? "smoke test passed" : "smoke test FAILED: " + failures)
     }
 }

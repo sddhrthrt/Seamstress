@@ -41,7 +41,7 @@ Pane {
         if (!dragSource || dragSource.modelData === undefined)
             return null
         const from = dragSource.modelData
-        if (from.kind === "garment" || from.id === to.id)
+        if ((from.kind !== "piece" && from.kind !== "group") || (to.kind !== "garment" && to.kind !== "group" && to.kind !== "piece") || from.id === to.id)
             return null
         let place
         if (to.kind === "garment") {
@@ -126,7 +126,7 @@ Pane {
                     dragProxy.y = p.y
                 }
                 color: row.dropZone === "into" ? Qt.alpha(palette.highlight, 0.7)
-                     : (modelData.selected ? Qt.alpha(palette.highlight, 0.45)
+                     : ((modelData.selected || modelData.highlighted) ? Qt.alpha(palette.highlight, 0.45)
                      : (modelData.kind === "garment" && modelData.active ? Qt.alpha(palette.highlight, 0.14) : "transparent"))
 
                 // A copy of the row that follows the cursor during a drag; kept in the window overlay so the
@@ -166,14 +166,21 @@ Pane {
                     id: rowMouse
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    drag.target: row.modelData.kind === "garment" ? null : dragProxy
+                    drag.target: row.modelData.kind === "piece" || row.modelData.kind === "group" ? dragProxy : null
                     drag.threshold: 12
                     drag.smoothed: false
                     onPressed: (e) => {
-                        if (e.button === Qt.LeftButton && row.modelData.kind !== "garment")
+                        if (e.button === Qt.LeftButton && (row.modelData.kind === "piece" || row.modelData.kind === "group"))
                             row.startDrag(e.x, e.y)
                     }
                     onClicked: (e) => {
+                        if (row.modelData.kind === "segment") {
+                            if (e.button === Qt.LeftButton || e.button === Qt.RightButton)
+                                App.selectSegment(row.modelData.id)
+                            return
+                        }
+                        if (row.modelData.kind === "segment-root")
+                            return
                         if (e.button === Qt.RightButton) {
                             if (!row.modelData.selected)
                                 App.selectLayer(row.modelData.id, false)
@@ -185,7 +192,7 @@ Pane {
                             App.selectLayer(row.modelData.id, (e.modifiers & Qt.ControlModifier) !== 0 || (e.modifiers & Qt.ShiftModifier) !== 0)
                         }
                     }
-                    onDoubleClicked: (e) => { if (e.button === Qt.LeftButton) root.editingId = row.modelData.id }
+                    onDoubleClicked: (e) => { if (e.button === Qt.LeftButton && row.modelData.kind !== "segment-root" && row.modelData.kind !== "segment") root.editingId = row.modelData.id }
                     // Internal drags are cancelled when Drag.active becomes false on release, so
                     // deliver the drop explicitly while the target still contains the drag.
                     onReleased: if (dragProxy.Drag.active) dragProxy.Drag.drop()
@@ -236,12 +243,12 @@ Pane {
                         Layout.preferredWidth: 8
                         text: "⋮⋮"
                         font.pixelSize: 10
-                        opacity: row.modelData.kind === "garment" ? 0 : 0.35
+                        opacity: row.modelData.kind === "piece" || row.modelData.kind === "group" ? 0.35 : 0
                         MouseArea {
                             id: gripMouse
                             anchors.fill: parent
                             anchors.margins: -4
-                            enabled: row.modelData.kind !== "garment"
+                            enabled: row.modelData.kind === "piece" || row.modelData.kind === "group"
                             preventStealing: true
                             drag.target: dragProxy
                             drag.threshold: 4
@@ -264,7 +271,12 @@ Pane {
                             anchors.fill: parent
                             anchors.margins: -4
                             enabled: row.modelData.hasChildren
-                            onClicked: App.setExpanded(row.modelData.id, !row.modelData.expanded)
+                            onClicked: {
+                                if (row.modelData.kind === "segment-root")
+                                    App.setSegmentsExpanded(row.modelData.garment, !row.modelData.expanded)
+                                else
+                                    App.setExpanded(row.modelData.id, !row.modelData.expanded)
+                            }
                         }
                     }
 
@@ -276,8 +288,13 @@ Pane {
                         border.color: Qt.alpha(palette.windowText, 0.4)
                     }
                     Label {
+                        visible: row.modelData.kind === "piece" && row.modelData.locked
+                        text: "🔒"
+                        font.pixelSize: 10
+                    }
+                    Label {
                         visible: row.modelData.kind !== "piece"
-                        text: row.modelData.kind === "garment" ? "◆" : "▣"
+                        text: row.modelData.kind === "garment" ? "◆" : row.modelData.kind === "segment-root" ? "⇄" : row.modelData.kind === "segment" ? "↔" : "▣"
                         opacity: 0.7
                         font.pixelSize: 11
                     }
@@ -287,7 +304,7 @@ Pane {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         text: row.modelData.name
-                        font.bold: row.modelData.kind === "garment"
+                        font.bold: row.modelData.kind === "garment" || row.modelData.kind === "segment-root" || row.modelData.prototype === true
                         opacity: row.modelData.visible ? 1 : 0.45
                     }
                     TextField {
@@ -338,6 +355,7 @@ Pane {
                     }
 
                     ToolButton {
+                        visible: row.modelData.kind === "garment" || row.modelData.kind === "group" || row.modelData.kind === "piece"
                         implicitWidth: 22; implicitHeight: 22
                         padding: 0
                         text: row.modelData.visible ? "◉" : "○"
@@ -443,7 +461,7 @@ Pane {
             Button {
                 text: tr("Delete")
                 Layout.fillWidth: true
-                enabled: root.rows.some(r => r.selected) || root.selectedForm !== null
+                enabled: root.rows.some(r => r.selected && r.kind !== "segment") || root.selectedForm !== null
                 onClicked: root.selectedForm !== null ? App.deleteCollisionForm(root.selectedForm.id) : App.deleteSelection()
             }
         }
@@ -462,6 +480,11 @@ Pane {
         MenuItem { text: tr("Duplicate"); enabled: root.menuKind === "piece"; onTriggered: App.duplicate() }
         MenuSeparator {}
         MenuItem { text: tr("Group Selected Pieces"); enabled: root.menuKind === "piece"; onTriggered: App.groupSelection() }
+        MenuItem {
+            text: tr("Convert selection to segment")
+            enabled: root.menuKind === "piece"
+            onTriggered: App.convertSelectedPiecesToSegment()
+        }
         MenuItem { text: tr("Ungroup"); enabled: root.menuKind === "group"; onTriggered: App.ungroup(root.menuId) }
         Menu {
             id: moveMenu

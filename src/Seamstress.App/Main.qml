@@ -229,9 +229,10 @@ ApplicationWindow {
                 id: holder
                 required property var modelData
                 Shortcut {
-                    // While typing, keys without Ctrl, Alt or Meta belong to the text box.
-                    sequences: window.typing ? window.keyboardKeys(holder.modelData.keys).filter(k => /(^|\+)(Ctrl|Alt|Meta)\+/.test(k))
-                                             : window.keyboardKeys(holder.modelData.keys)
+                    // While typing, keys without Ctrl, Alt or Meta belong to the text box or construction field.
+                    sequences: (window.typing || App.constructionTyping)
+                               ? window.keyboardKeys(holder.modelData.keys).filter(k => /(^|\+)(Ctrl|Alt|Meta)\+/.test(k))
+                               : window.keyboardKeys(holder.modelData.keys)
                     enabled: !window.recordingKey && sequences.length > 0
                     onActivated: window.run(holder.modelData.id)
                 }

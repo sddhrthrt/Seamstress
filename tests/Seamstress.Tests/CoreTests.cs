@@ -180,7 +180,7 @@ public class MeshTests
         var b = Square(25);
         garment.Pieces.Add(a);
         garment.Pieces.Add(b);
-        garment.Seams.Add(new Seam { A = new EdgeRef(a.Id, 1), B = new EdgeRef(b.Id, 3) });
+        garment.Seams.Add(new Seam { A = EdgeChain.Single(a.Id, 1), B = EdgeChain.Single(b.Id, 3) });
         var mesh = Mesher.Build(garment);
         Assert.Equal(mesh.Pieces[0].EdgeChains[1].Length, mesh.Pieces[1].EdgeChains[3].Length);
         Assert.Equal(mesh.Pieces[0].EdgeChains[1].Length, mesh.Stitches.Count);
@@ -323,6 +323,68 @@ public class DocumentTests
         Assert.Equal(new[] { 0, 3, 7 }, loaded.Garments[1].Pieces[0].Pins.OrderBy(i => i));
         Assert.Equal(mesh.Key, loaded.Garments[1].Pieces[0].PinKey);
         Assert.Contains("\"at\": [", json);
+    }
+
+
+    [Fact]
+    public void PatternPieceClonePreservesSegmentId()
+    {
+        var piece = new PatternPiece
+        {
+            Name = "Original",
+            SegmentId = Document.NewId(),
+        };
+        piece.Points.Add(new PatternPoint(0, 0));
+        piece.Points.Add(new PatternPoint(10, 0));
+        piece.Points.Add(new PatternPoint(10, 10));
+        piece.Points.Add(new PatternPoint(0, 10));
+
+        var clone = piece.Clone();
+
+        Assert.Equal(piece.SegmentId, clone.SegmentId);
+        Assert.NotSame(piece.Points, clone.Points);
+        clone.Points[0].Position = new Vector2(5, 5);
+        Assert.NotEqual(piece.Points[0].Position, clone.Points[0].Position);
+
+        clone.SegmentId = null;
+        Assert.NotNull(piece.SegmentId);
+        Assert.Null(clone.SegmentId);
+    }
+
+    [Fact]
+    public void SegmentHelpersIgnoreMissingPiecesAndDuplicates()
+    {
+        var doc = new Document();
+        var garment = new Garment();
+        var prototype = new PatternPiece { Name = "Prototype" };
+        var extra = new PatternPiece { Name = "Extra" };
+        garment.Pieces.Add(prototype);
+        garment.Pieces.Add(extra);
+        doc.Garments.Add(garment);
+
+        var ghostId = Document.NewId();
+        var segment = new PatternSegment
+        {
+            Id = Document.NewId(),
+            Name = "Test Segment",
+            PrototypePieceId = prototype.Id,
+        };
+        // Duplicate ids and a missing piece ensure helper skips invalid entries.
+        segment.InstanceIds.Add(prototype.Id);
+        segment.InstanceIds.Add(prototype.Id);
+        segment.InstanceIds.Add(ghostId);
+        doc.Segments.Add(segment);
+
+        var pieces = doc.SegmentInstances(segment.Id).ToList();
+        var ids = Assert.Single(pieces).Id;
+        Assert.Equal(prototype.Id, ids);
+
+        // Removing the prototype leaves no live pieces but lookups still hit by id.
+        garment.Pieces.Remove(prototype);
+        Assert.Empty(doc.SegmentInstances(segment.Id));
+        Assert.Single(doc.SegmentsOfPiece(prototype.Id));
+        Assert.Single(doc.SegmentsOfPiece(ghostId));
+        Assert.Empty(doc.SegmentsOfPiece(null));
     }
 
     [Fact]
@@ -1060,6 +1122,7 @@ public class DocumentTests
         editor.PointerDown(new Vector2(30, 20), 1, false);
         Assert.NotNull(editor.PendingEdge);
         editor.PointerDown(new Vector2(50, 20), 1, false);
+        editor.Confirm();
         var seam = Assert.Single(garment.Seams);
         Assert.Equal(garment.Pieces[0].Id, seam.A.PieceId);
         Assert.Equal(1, seam.A.Edge);
@@ -1070,6 +1133,7 @@ public class DocumentTests
         // Sewing the same pair again must not create a duplicate.
         editor.PointerDown(new Vector2(50, 20), 1, false);
         editor.PointerDown(new Vector2(30, 20), 1, false);
+        editor.Confirm();
         Assert.Single(garment.Seams);
         Assert.Contains("\"seams\":[{", editor.SceneJson(2048));
     }

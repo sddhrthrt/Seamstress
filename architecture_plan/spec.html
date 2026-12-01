@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Seamstress — Segment Feature Spec</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.55;
+    }
+    body {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 4rem;
+    }
+    h1, h2 { line-height: 1.2; }
+    h1 { margin-bottom: .35rem; }
+    .lede, .note { color: color-mix(in srgb, currentColor 72%, transparent); }
+    .lede { font-size: 1.1rem; }
+    section { margin-top: 2rem; }
+    li + li { margin-top: .45rem; }
+    dt { font-weight: 700; margin-top: .9rem; }
+    dd { margin: .2rem 0 0 0; }
+    .note { border-left: 3px solid currentColor; padding-left: 1rem; }
+    @media (prefers-color-scheme: light) {
+      body { color: #202124; }
+      .note { border-color: #68707a; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Segments</h1>
+    <p class="lede">A user-facing specification for keeping related pattern pieces in sync.</p>
+    <p class="note">This describes the intended feature, not a checklist of what is already available. It follows the current segment architecture plan; save/load support and some action details are still planned.</p>
+  </header>
+
+  <main>
+    <section aria-labelledby="purpose">
+      <h2 id="purpose">What segments are for</h2>
+      <p>When several pattern pieces represent the same design shape—for example, mirrored trouser legs—users should be able to link them as a <strong>segment</strong>. After linking, a geometry edit made to the segment updates every linked piece, rather than requiring users to repeat the edit on each piece.</p>
+    </section>
+
+    <section aria-labelledby="terms">
+      <h2 id="terms">Terms</h2>
+      <dl>
+        <dt>Pattern piece</dt>
+        <dd>An individual piece in a garment, shown in its existing group in the Layers panel and edited in the Pattern view.</dd>
+        <dt>Segment</dt>
+        <dd>A named link between pattern pieces that share one authoritative outline. It appears as its own item under the garment's Segments section in Layers.</dd>
+        <dt>Prototype</dt>
+        <dd>The piece whose geometry is authoritative for its segment. Segment edits are made to this piece first, then propagated to the other linked pieces.</dd>
+        <dt>Instance</dt>
+        <dd>Any piece linked to a segment, including the prototype. An instance keeps its place in the garment's regular group while also being represented by the segment.</dd>
+        <dt>Geometry</dt>
+        <dd>The shape data covered by segment propagation: points and holes. Each linked piece keeps its own placement.</dd>
+      </dl>
+    </section>
+
+    <section aria-labelledby="expected">
+      <h2 id="expected">Expected behavior</h2>
+      <ul>
+        <li><strong>Create a segment:</strong> “Convert selection to segment” is available only when exactly one piece is selected; with no selection or multiple pieces selected, the action is unavailable. The selected piece becomes the segment’s prototype, so creation has no prototype-choice ambiguity. Other linked pieces are instances of that prototype.</li>
+        <li><strong>Find and select it:</strong> each garment has a collapsible Segments section in Layers. Selecting a segment highlights all its instances, even though those pieces remain in their normal groups.</li>
+        <li><strong>Edit once:</strong> while a segment is selected, Pattern view edits the prototype. Each completed edit copies its points and holes to the other instances, leaving their placements alone. Non-prototype instances can be moved on the pattern plane to their own placement, but their points cannot be edited in this mode.</li>
+        <li><strong>Keep the garment usable:</strong> propagation updates the affected pieces' dependent drape and pin state and runs the same seam-related maintenance used for direct geometry edits. An edit and its propagation form one undo/redo step: undo restores the prior geometry for the prototype and all instances together.</li>
+        <li><strong>Recognize linked pieces:</strong> segment rows and linked-piece overlays show that pieces are connected; the plan calls for a lock indicator. Trying to edit a linked piece outside segment mode explains that it must be detached to edit independently. The intended prompt is “Unlock from segment to edit independently”; after confirmation, that piece is detached.</li>
+        <li><strong>Detach independently:</strong> detaching removes a piece's segment link. It then behaves as a regular piece, and future segment edits no longer update it.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="boundaries">
+      <h2 id="boundaries">What is—and is not—shared</h2>
+      <p>The initial segment contract shares geometry only: points and holes. It does not promise to synchronize placement, physics, or other piece properties; each linked piece keeps its own placement and can be moved independently. Physics overrides remain a possible later extension, not part of this initial behavior.</p>
+      <p>Undo and redo must treat a segment edit atomically, so users should not be left with only some instances updated. If a prototype or instance is removed, the app must clean up or repair the segment reference rather than leave a broken link; the plan identifies prototype promotion or dissolving the segment with a warning as possible recovery behavior.</p>
+    </section>
+
+    <section aria-labelledby="actions">
+      <h2 id="actions">Actions and planned follow-up</h2>
+      <p>The plan names “Convert selection to segment”, “Detach from segment”, and “Duplicate segment” as segment context actions. Creation and detaching are described above. The plan does not yet define the user-visible result of “Duplicate segment”, so that behavior remains to be specified before it is treated as a finished feature.</p>
+      <p>Saving and loading segments is a later milestone. The intended file data records each segment and its linked pieces, then restores those links when the garment is reopened. The current plan does not require backward compatibility yet.</p>
+    </section>
+  </main>
+</body>
+</html>

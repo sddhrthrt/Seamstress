@@ -35,6 +35,12 @@ public sealed class Workspace
     /// <summary>The 2D reference image selected in the pattern view, if any.</summary>
     public string? SelectedReferenceId { get; private set; }
 
+    /// <summary>The segment currently selected for synchronized prototype editing, if any.</summary>
+    public string? SelectedSegmentId { get; private set; }
+
+    public PatternSegment? SelectedSegment => SelectedSegmentId == null ? null : Document.FindSegment(SelectedSegmentId);
+
+
     public string? SelectedColliderId { get; private set; }
 
     public string? ActiveGarmentId { get; private set; }
@@ -121,9 +127,13 @@ public sealed class Workspace
         foreach (var seam in garment.Seams)
         {
             hash.Add(seam.A.PieceId);
-            hash.Add(seam.A.Edge);
+            hash.Add(seam.A.Edges.Count);
+            foreach (int edge in seam.A.Edges)
+                hash.Add(edge);
             hash.Add(seam.B.PieceId);
-            hash.Add(seam.B.Edge);
+            hash.Add(seam.B.Edges.Count);
+            foreach (int edge in seam.B.Edges)
+                hash.Add(edge);
             hash.Add(seam.Reversed);
         }
         return $"{garment.Pieces.Count}:{garment.Seams.Count}:{hash.ToHashCode()}";
@@ -176,6 +186,7 @@ public sealed class Workspace
         SelectedSeamId = null;
         SelectedPoint = null;
         SelectedLayerId = null;
+        SelectedSegmentId = null;
         SelectedReferenceId = null;
         SelectedColliderId = null;
         PinSelection.Clear();
@@ -195,6 +206,7 @@ public sealed class Workspace
         SelectedSeamId = null;
         SelectedPoint = null;
         SelectedLayerId = null;
+        SelectedSegmentId = null;
         SelectedReferenceId = null;
         SelectedColliderId = null;
         if (additive)
@@ -231,6 +243,8 @@ public sealed class Workspace
 
     public void SelectPoint(string pieceId, int index)
     {
+        if (Document.FindPiece(pieceId)?.SegmentId != null)
+            return;
         ClearSelectionState();
         SelectedPieces.Add(pieceId);
         SelectedPoint = (pieceId, index);
@@ -455,6 +469,7 @@ public sealed class Workspace
     /// <summary>Selects a row of the layers panel: a garment, a group (with everything inside) or a piece.</summary>
     public void SelectLayer(string id, bool additive = false)
     {
+        SelectedSegmentId = null;
         if (Document.FindCollider(id) != null)
         {
             SelectCollider(id);
@@ -487,6 +502,214 @@ public sealed class Workspace
                 SelectedPieces.Add(piece.Id);
             SelectionChanged?.Invoke();
             return;
+        }
+
+    }
+    // ---------------------------------------------------------------- segments
+
+    public bool SelectSegment(string segmentId)
+    {
+        var segment = Document.FindSegment(segmentId);
+        if (segment == null)
+            return false;
+        ClearSelectionState();
+        SelectedSegmentId = segmentId;
+        ActiveGarmentId = Document.GarmentOfPiece(segment.PrototypePieceId)?.Id ?? ActiveGarmentId;
+        SelectionChanged?.Invoke();
+        return true;
+    }
+
+    public PatternSegment? ConvertPiecesToSegment(IEnumerable<string> pieceIds, string? prototypePieceId = null, string? name = null)
+    {
+        if (pieceIds == null)
+            return null;
+        var ids = pieceIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (ids.Count == 0)
+            return null;
+        PatternSegment? created = null;
+        History.Execute(ids.Count == 1 ? Lang.T("Link piece to segment") : Lang.T("Link pieces to segment"), doc =>
+        {
+            created = ConvertPiecesToSegment(doc, ids, prototypePieceId, name);
+        });
+        if (created == null)
+            return null;
+        SelectSegment(created.Id);
+        return Document.FindSegment(created.Id);
+    }
+
+    public bool DetachSegmentInstance(string pieceId)
+    {
+        bool detached = false;
+        History.Execute(Lang.T("Detach from segment"), doc =>
+        {
+            var piece = doc.FindPiece(pieceId);
+            if (piece == null)
+                return;
+            detached = DetachPieceFromSegment(doc, piece);
+        });
+        if (!detached)
+            return false;
+        if (SelectedSegmentId != null && Document.FindSegment(SelectedSegmentId) == null)
+            SelectedSegmentId = null;
+        SelectionChanged?.Invoke();
+        return true;
+    }
+
+    public bool ExecuteSegmentEdit(string segmentId, string description, Action<Document, PatternSegment, PatternPiece> mutate)
+    {
+        if (string.IsNullOrWhiteSpace(segmentId))
+            throw new ArgumentException("Segment id is required.", nameof(segmentId));
+        if (mutate == null)
+            throw new ArgumentNullException(nameof(mutate));
+        if (!SegmentTopologyMatches(segmentId))
+            return false;
+
+        if (History.InTransaction)
+        {
+            bool modified = ApplySegmentEdit(Document, segmentId, mutate);
+            if (modified)
+                History.NotifyLiveChange();
+            return modified;
+        }
+
+        bool applied = false;
+        History.Execute(description, doc => applied = ApplySegmentEdit(doc, segmentId, mutate));
+        return applied;
+    }
+
+    public bool SegmentTopologyMatches(string segmentId)
+    {
+        var segment = Document.FindSegment(segmentId);
+        var prototype = segment == null ? null : Document.FindPiece(segment.PrototypePieceId);
+        if (segment == null || prototype == null)
+            return false;
+        foreach (var pieceId in segment.InstanceIds)
+        {
+            if (pieceId == prototype.Id || Document.FindPiece(pieceId) is not { } piece)
+                continue;
+            if (piece.Points.Count != prototype.Points.Count || piece.Holes.Count != prototype.Holes.Count)
+                return false;
+            for (int i = 0; i < prototype.Holes.Count; i++)
+            {
+                if (piece.Holes[i].Count != prototype.Holes[i].Count)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private bool ApplySegmentEdit(Document doc, string segmentId, Action<Document, PatternSegment, PatternPiece> mutate)
+    {
+        var segment = doc.FindSegment(segmentId);
+        if (segment == null)
+            return false;
+        var prototype = doc.FindPiece(segment.PrototypePieceId);
+        if (prototype == null)
+        {
+            doc.Segments.Remove(segment);
+            return false;
+        }
+
+        mutate(doc, segment, prototype);
+        prototype.ClearDrape();
+        prototype.ClearPins();
+        var instances = doc.SegmentInstances(segment.Id).ToList();
+        PropagateSegmentGeometry(instances, prototype);
+        foreach (var piece in instances)
+        {
+            PinSelection.Remove(piece.Id);
+            _pinSelectionKeys.Remove(piece.Id);
+        }
+        return true;
+    }
+
+
+    private static PatternSegment? ConvertPiecesToSegment(Document doc, List<string> ids, string? prototypePieceId, string? requestedName)
+    {
+        var pieces = ids.Select(id => doc.FindPiece(id)).OfType<PatternPiece>().ToList();
+        if (pieces.Count == 0)
+            return null;
+        var prototype = pieces.FirstOrDefault(p => string.Equals(p.Id, prototypePieceId, StringComparison.Ordinal)) ?? pieces[0];
+        var segment = new PatternSegment
+        {
+            Name = ResolveSegmentName(doc, prototype, requestedName),
+            PrototypePieceId = prototype.Id,
+        };
+        foreach (var piece in pieces)
+            AttachPieceToSegment(doc, piece, segment);
+        if (!segment.InstanceIds.Contains(segment.PrototypePieceId))
+            segment.InstanceIds.Add(segment.PrototypePieceId);
+        doc.Segments.Add(segment);
+        return segment;
+    }
+
+    private static void AttachPieceToSegment(Document doc, PatternPiece piece, PatternSegment segment)
+    {
+        if (piece.SegmentId == segment.Id)
+            return;
+        DetachPieceFromSegment(doc, piece);
+        piece.SegmentId = segment.Id;
+        segment.InstanceIds.Add(piece.Id);
+    }
+
+    private static bool DetachPieceFromSegment(Document doc, PatternPiece piece)
+    {
+        if (piece.SegmentId == null)
+            return false;
+        var segment = doc.FindSegment(piece.SegmentId);
+        piece.SegmentId = null;
+        if (segment == null)
+            return true;
+        segment.InstanceIds.Remove(piece.Id);
+        CleanupSegment(doc, segment);
+        return true;
+    }
+
+    private static bool CleanupSegment(Document doc, PatternSegment segment)
+    {
+        foreach (var piece in doc.AllPieces().Where(p => p.SegmentId == segment.Id))
+            segment.InstanceIds.Add(piece.Id);
+        segment.InstanceIds.RemoveWhere(id => doc.FindPiece(id) == null);
+        if (segment.InstanceIds.Count == 0)
+        {
+            doc.Segments.Remove(segment);
+            return true;
+        }
+        if (!segment.InstanceIds.Contains(segment.PrototypePieceId) || doc.FindPiece(segment.PrototypePieceId) == null)
+        {
+            var replacement = segment.InstanceIds.Select(id => doc.FindPiece(id)).FirstOrDefault(p => p != null);
+            if (replacement != null)
+                segment.PrototypePieceId = replacement.Id;
+            else
+            {
+                doc.Segments.Remove(segment);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string ResolveSegmentName(Document doc, PatternPiece prototype, string? requestedName)
+    {
+        string trimmed = requestedName?.Trim() ?? string.Empty;
+        if (trimmed.Length > 0)
+            return trimmed;
+        return doc.UniqueName(Lang.F("{0} segment", prototype.Name));
+    }
+
+    private static void PropagateSegmentGeometry(IEnumerable<PatternPiece> instances, PatternPiece prototype)
+    {
+        foreach (var piece in instances)
+        {
+            if (piece.Id == prototype.Id)
+                continue;
+            piece.CopyGeometryFrom(prototype);
+            piece.ClearDrape();
+            piece.ClearPins();
         }
     }
 
@@ -531,6 +754,25 @@ public sealed class Workspace
                 form.GarmentId = null;
                 changed = true;
             }
+        }
+        foreach (var piece in Document.AllPieces())
+        {
+            if (piece.SegmentId != null && Document.FindSegment(piece.SegmentId) == null)
+            {
+                piece.SegmentId = null;
+                changed = true;
+            }
+        }
+        for (int i = Document.Segments.Count - 1; i >= 0; i--)
+        {
+            var segment = Document.Segments[i];
+            if (CleanupSegment(Document, segment))
+                changed = true;
+        }
+        if (SelectedSegmentId != null && Document.FindSegment(SelectedSegmentId) == null)
+        {
+            SelectedSegmentId = null;
+            changed = true;
         }
         if (Document.FindGarment(ActiveGarmentId) == null)
         {
@@ -854,6 +1096,16 @@ public sealed class Workspace
             if (g.FindGroup(id) is { } group)
                 group.Expanded = expanded;
         }
+        History.NotifyLiveChange();
+    }
+
+    /// <summary>Folding the synthetic Segments row is view state, not an undoable document edit.</summary>
+    public void SetSegmentsExpanded(string garmentId, bool expanded)
+    {
+        var garment = Document.FindGarment(garmentId);
+        if (garment == null || garment.SegmentsExpanded == expanded)
+            return;
+        garment.SegmentsExpanded = expanded;
         History.NotifyLiveChange();
     }
 
@@ -1438,14 +1690,24 @@ public sealed class Workspace
         var sewn = new List<(EdgePart A, EdgePart B, bool Reversed, string Id)>();
         foreach (var seam in garment.Seams)
         {
-            if (!parts.TryGetValue((seam.A.PieceId, seam.A.Edge), out var a) || !parts.TryGetValue((seam.B.PieceId, seam.B.Edge), out var b) || ReferenceEquals(a, b))
+            // A chain is dropped when the inset divides any of its edges; keeping it would leave a gap.
+            if (IsChain(seam.A) || IsChain(seam.B))
+            {
+                // Any split on either piece renumbers edges, so a chain is not safe to keep.
+                bool affected = parts.Keys.Any(k => k.Item1 == seam.A.PieceId || k.Item1 == seam.B.PieceId);
+                if (!affected)
+                    seams.Add(seam);
+                continue;
+            }
+            int edgeA = seam.A.Edges[0], edgeB = seam.B.Edges[0];
+            if (!parts.TryGetValue((seam.A.PieceId, edgeA), out var a) || !parts.TryGetValue((seam.B.PieceId, edgeB), out var b) || ReferenceEquals(a, b))
             {
                 seams.Add(seam);
                 continue;
             }
             // Sewn start-to-end, a fraction f along A meets 1 - f along B; sewn start-to-start, f meets f.
             float Across(float f) => seam.Reversed ? f : 1 - f;
-            float tolerance = 0.5f / MathF.Max(lengths[(seam.A.PieceId, seam.A.Edge)], 1e-3f);
+            float tolerance = 0.5f / MathF.Max(lengths[(seam.A.PieceId, edgeA)], 1e-3f);
             var breaksA = a.Skip(1).Select(p => p.F0).ToList();
             var breaksB = b.Skip(1).Select(p => Across(p.F0)).ToList();
             foreach (float f in breaksA.Where(f => !breaksB.Any(g => MathF.Abs(f - g) <= tolerance)))
@@ -1458,9 +1720,9 @@ public sealed class Workspace
         }
         // Numbers are read off only now, after every point has been inserted.
         foreach (var (a, b, reversed, id) in sewn)
-            seams.Add(new Seam { Id = id, A = new EdgeRef(a.Piece.Id, EdgeNumber(a)), B = new EdgeRef(b.Piece.Id, EdgeNumber(b)), Reversed = reversed });
+            seams.Add(new Seam { Id = id, A = EdgeChain.Single(a.Piece.Id, EdgeNumber(a)), B = EdgeChain.Single(b.Piece.Id, EdgeNumber(b)), Reversed = reversed });
         foreach (var (cutBase, cutBand) in cuts)
-            seams.Add(new Seam { A = new EdgeRef(cutBase.Piece.Id, EdgeNumber(cutBase)), B = new EdgeRef(cutBand.Piece.Id, EdgeNumber(cutBand)) });
+            seams.Add(new Seam { A = EdgeChain.Single(cutBase.Piece.Id, EdgeNumber(cutBase)), B = EdgeChain.Single(cutBand.Piece.Id, EdgeNumber(cutBand)) });
         garment.Seams = seams;
 
         // Drape every piece whose mesh changed as it was: a band like the piece it was cut from.
@@ -1638,10 +1900,17 @@ public sealed class Workspace
                 var seams = new List<Seam>();
                 foreach (var seam in garment.Seams)
                 {
-                    if (!TryMapCutEdge(seam.A, plans, mappings, out var a, out bool flipA)
-                        || !TryMapCutEdge(seam.B, plans, mappings, out var b, out bool flipB))
+                    // A chain has no single edge to follow through a cut; drop it when its piece is cut.
+                    if (IsChain(seam.A) || IsChain(seam.B))
+                    {
+                        if (!plans.ContainsKey(seam.A.PieceId) && !plans.ContainsKey(seam.B.PieceId))
+                            seams.Add(seam);
                         continue;
-                    seams.Add(new Seam { Id = seam.Id, A = a, B = b, Reversed = seam.Reversed ^ flipA ^ flipB });
+                    }
+                    if (!TryMapCutEdge(new EdgeRef(seam.A.PieceId, seam.A.Edges[0]), plans, mappings, out var a, out bool flipA)
+                        || !TryMapCutEdge(new EdgeRef(seam.B.PieceId, seam.B.Edges[0]), plans, mappings, out var b, out bool flipB))
+                        continue;
+                    seams.Add(new Seam { Id = seam.Id, A = EdgeChain.Single(a), B = EdgeChain.Single(b), Reversed = seam.Reversed ^ flipA ^ flipB });
                 }
                 garment.Seams = seams;
             }
@@ -2040,7 +2309,20 @@ public sealed class Workspace
 
     public void MirrorSelection()
     {
-        var ids = SelectedPieces.ToHashSet();
+        if (SelectedSegmentId is { } segmentId)
+        {
+            ExecuteSegmentEdit(segmentId, Lang.T("Mirror"), (doc, segment, _) =>
+            {
+                foreach (var piece in doc.SegmentInstances(segment.Id))
+                {
+                    if (doc.GarmentOfPiece(piece.Id) is { } garment)
+                        MirrorPiece(garment, piece);
+                }
+            });
+            return;
+        }
+
+        var ids = SelectedPieces.Where(id => Document.FindPiece(id)?.SegmentId == null).ToHashSet();
         if (ids.Count == 0)
             return;
         History.Execute(Lang.T("Mirror"), doc =>
@@ -2048,91 +2330,138 @@ public sealed class Workspace
             foreach (var garment in doc.Garments)
             {
                 foreach (var piece in garment.Pieces.Where(p => ids.Contains(p.Id)))
-                {
-                    var (min, max) = Outline.Bounds(piece);
-                    float axis = min.X + max.X;
-                    var loops = piece.Loops().Select(l => (l.Start, l.Loop.Count)).ToList();
-                    // Mirroring flips the winding, so walk the outline and each hole backwards to keep their directions.
-                    List<PatternPoint> Mirror(List<PatternPoint> loop) => Outline.Reversed(loop).Select(p => new PatternPoint
-                    {
-                        Position = new Vector2(axis - p.Position.X, p.Position.Y),
-                        Curve = p.Curve is { } c ? new Vector2(axis - c.X, c.Y) : null,
-                    }).ToList();
-                    piece.Points = Mirror(piece.Points);
-                    piece.Holes = piece.Holes.Select(Mirror).ToList();
-                    // Edge k of a loop of n (from its point k) became its edge n-1-k and now runs the other way, so a
-                    // seam to an edge that was not mirrored has to swap which ends it pairs up.
-                    int Mirrored(int edge)
-                    {
-                        var (start, count) = loops.First(l => edge >= l.Start && edge < l.Start + l.Count);
-                        return start + count - 1 - (edge - start);
-                    }
-                    foreach (var seam in garment.Seams)
-                    {
-                        bool a = seam.A.PieceId == piece.Id, b = seam.B.PieceId == piece.Id;
-                        if (a)
-                            seam.A.Edge = Mirrored(seam.A.Edge);
-                        if (b)
-                            seam.B.Edge = Mirrored(seam.B.Edge);
-                        if (a != b)
-                            seam.Reversed = !seam.Reversed;
-                    }
-                    piece.ClearDrape();
-                }
+                    MirrorPiece(garment, piece);
             }
         });
     }
 
+    private static void MirrorPiece(Garment garment, PatternPiece piece)
+    {
+        var (min, max) = Outline.Bounds(piece);
+        float axis = min.X + max.X;
+        var loops = piece.Loops().Select(l => (l.Start, l.Loop.Count)).ToList();
+        List<PatternPoint> Mirror(List<PatternPoint> loop) => Outline.Reversed(loop).Select(p => new PatternPoint
+        {
+            Position = new Vector2(axis - p.Position.X, p.Position.Y),
+            Curve = p.Curve is { } c ? new Vector2(axis - c.X, c.Y) : null,
+        }).ToList();
+        piece.Points = Mirror(piece.Points);
+        piece.Holes = piece.Holes.Select(Mirror).ToList();
+        int Mirrored(int edge)
+        {
+            var (start, count) = loops.First(l => edge >= l.Start && edge < l.Start + l.Count);
+            return start + count - 1 - (edge - start);
+        }
+        foreach (var seam in garment.Seams)
+        {
+            bool a = seam.A.PieceId == piece.Id, b = seam.B.PieceId == piece.Id;
+            if (a)
+                MirrorChain(seam.A);
+            if (b)
+                MirrorChain(seam.B);
+            if (a != b)
+                seam.Reversed = !seam.Reversed;
+        }
+
+        void MirrorChain(EdgeChain chain)
+            => chain.Edges = chain.Edges.Select(Mirrored).Reverse().ToList();
+        piece.ClearDrape();
+    }
+
     public void RotateSelection(float degrees)
     {
-        var ids = SelectedPieces.ToHashSet();
-        if (ids.Count == 0)
-            return;
         float r = degrees * MathF.PI / 180f;
         float cos = MathF.Cos(r), sin = MathF.Sin(r);
+        if (SelectedSegmentId is { } segmentId)
+        {
+            ExecuteSegmentEdit(segmentId, Lang.T("Rotate"), (doc, _, prototype) => RotatePiece(prototype, cos, sin));
+            return;
+        }
+
+        var ids = SelectedPieces.Where(id => Document.FindPiece(id)?.SegmentId == null).ToHashSet();
+        if (ids.Count == 0)
+            return;
         History.Execute(Lang.T("Rotate"), doc =>
         {
             foreach (var piece in doc.AllPieces().Where(p => ids.Contains(p.Id)))
-            {
-                var (min, max) = Outline.Bounds(piece);
-                var centre = (min + max) / 2;
-                Vector2 Turn(Vector2 p)
-                {
-                    var d = p - centre;
-                    return centre + new Vector2(d.X * cos - d.Y * sin, d.X * sin + d.Y * cos);
-                }
-                foreach (var point in piece.AllPoints())
-                {
-                    point.Position = Turn(point.Position);
-                    if (point.Curve is { } c)
-                        point.Curve = Turn(c);
-                }
-                piece.ClearDrape();
-            }
+                RotatePiece(piece, cos, sin);
         });
+    }
+
+    private static void RotatePiece(PatternPiece piece, float cos, float sin)
+    {
+        var (min, max) = Outline.Bounds(piece);
+        var centre = (min + max) / 2;
+        Vector2 Turn(Vector2 p)
+        {
+            var d = p - centre;
+            return centre + new Vector2(d.X * cos - d.Y * sin, d.X * sin + d.Y * cos);
+        }
+        foreach (var point in piece.AllPoints())
+        {
+            point.Position = Turn(point.Position);
+            if (point.Curve is { } c)
+                point.Curve = Turn(c);
+        }
+        piece.ClearDrape();
     }
 
     /// <summary>Splits an edge by inserting a new outline point at the given local position.</summary>
     public void InsertPoint(string pieceId, int edge, Vector2 localPosition)
     {
+        var target = Document.FindPiece(pieceId);
+        if (target == null || edge < 0 || edge >= target.EdgeCount)
+            return;
+        if (target.SegmentId is { } segmentId)
+        {
+            var segment = Document.FindSegment(segmentId);
+            if (SelectedSegmentId != segmentId || segment?.PrototypePieceId != pieceId || !SegmentTopologyMatches(segmentId))
+                return;
+            ExecuteSegmentEdit(segmentId, Lang.T("Add point"), (doc, current, _) =>
+            {
+                foreach (var member in doc.SegmentInstances(current.Id))
+                {
+                    if (doc.GarmentOfPiece(member.Id) is { } garment)
+                        InsertPointInPiece(garment, member, edge, localPosition);
+                }
+            });
+            return;
+        }
+
         History.Execute(Lang.T("Add point"), doc =>
         {
             var garment = doc.GarmentOfPiece(pieceId);
-            var piece = garment?.FindPiece(pieceId);
-            if (garment == null || piece == null || edge < 0 || edge >= piece.EdgeCount)
-                return;
-            var (loop, start) = piece.LoopOf(edge);
-            loop[edge - start].Curve = null;
-            loop.Insert(edge - start + 1, new PatternPoint { Position = localPosition });
-            foreach (var seam in garment.Seams)
-            {
-                if (seam.A.PieceId == pieceId && seam.A.Edge > edge)
-                    seam.A.Edge++;
-                if (seam.B.PieceId == pieceId && seam.B.Edge > edge)
-                    seam.B.Edge++;
-            }
+            if (garment?.FindPiece(pieceId) is { SegmentId: null } piece && edge < piece.EdgeCount)
+                InsertPointInPiece(garment, piece, edge, localPosition);
         });
         SelectPoint(pieceId, edge + 1);
+    }
+
+    private static void InsertPointInPiece(Garment garment, PatternPiece piece, int edge, Vector2 localPosition)
+    {
+        if (edge < 0 || edge >= piece.EdgeCount)
+            return;
+        var (loop, start) = piece.LoopOf(edge);
+        loop[edge - start].Curve = null;
+        loop.Insert(edge - start + 1, new PatternPoint { Position = localPosition });
+        // A chain that included the split edge no longer describes one continuous run.
+        garment.Seams.RemoveAll(s =>
+            (IsChain(s.A) && s.A.PieceId == piece.Id && s.A.Includes(edge))
+            || (IsChain(s.B) && s.B.PieceId == piece.Id && s.B.Includes(edge)));
+        foreach (var seam in garment.Seams)
+        {
+            ShiftChain(seam.A);
+            ShiftChain(seam.B);
+        }
+
+        void ShiftChain(EdgeChain chain)
+        {
+            if (chain.PieceId != piece.Id)
+                return;
+            for (int i = 0; i < chain.Edges.Count; i++)
+                if (chain.Edges[i] > edge)
+                    chain.Edges[i]++;
+        }
     }
 
     /// <summary>
@@ -2144,10 +2473,29 @@ public sealed class Workspace
         var target = Document.FindPiece(pieceId);
         if (target == null || index < 0 || index >= target.PointCount || (!target.InHole(index) && target.Points.Count <= 3))
             return;
+        if (target.SegmentId is { } segmentId)
+        {
+            var segment = Document.FindSegment(segmentId);
+            if (SelectedSegmentId != segmentId || segment?.PrototypePieceId != pieceId || !SegmentTopologyMatches(segmentId))
+                return;
+            ExecuteSegmentEdit(segmentId, Lang.T("Delete point"), (doc, current, _) =>
+            {
+                foreach (var member in doc.SegmentInstances(current.Id))
+                {
+                    if (doc.GarmentOfPiece(member.Id) is { } garment)
+                        RemovePoints(garment, member, new[] { index });
+                }
+            });
+            return;
+        }
+
+        if (target.SegmentId != null)
+            return;
         History.Execute(target.InHole(index) && target.LoopOf(index).Loop.Count <= 3 ? Lang.T("Delete hole") : Lang.T("Delete point"), doc =>
         {
-            var garment = doc.GarmentOfPiece(pieceId)!;
-            RemovePoints(garment, garment.FindPiece(pieceId)!, new[] { index });
+            var garment = doc.GarmentOfPiece(pieceId);
+            if (garment?.FindPiece(pieceId) is { SegmentId: null } piece)
+                RemovePoints(garment, piece, new[] { index });
         });
         SelectedPoint = null;
         SelectionChanged?.Invoke();
@@ -2159,14 +2507,32 @@ public sealed class Workspace
     /// </summary>
     public void DeletePoints(IReadOnlyCollection<(string PieceId, int Index)> points)
     {
-        if (points.Count == 0)
-            return;
-        History.Execute(points.Count == 1 ? Lang.T("Delete point") : Lang.T("Delete points"), doc =>
+        if (SelectedSegmentId is { } segmentId && Document.FindSegment(segmentId) is { } segment)
         {
-            foreach (var group in points.GroupBy(p => p.PieceId))
+            string prototypeId = segment.PrototypePieceId;
+            var indices = points.Where(p => p.PieceId == prototypeId).Select(p => p.Index).Distinct().ToList();
+            if (indices.Count == 0 || !SegmentTopologyMatches(segmentId))
+                return;
+            ExecuteSegmentEdit(segmentId, indices.Count == 1 ? Lang.T("Delete point") : Lang.T("Delete points"), (doc, current, _) =>
+            {
+                foreach (var member in doc.SegmentInstances(current.Id))
+                {
+                    if (doc.GarmentOfPiece(member.Id) is { } garment)
+                        RemovePoints(garment, member, indices);
+                }
+            });
+            return;
+        }
+
+        var editable = points.Where(p => Document.FindPiece(p.PieceId) is { SegmentId: null }).ToList();
+        if (editable.Count == 0)
+            return;
+        History.Execute(editable.Count == 1 ? Lang.T("Delete point") : Lang.T("Delete points"), doc =>
+        {
+            foreach (var group in editable.GroupBy(p => p.PieceId))
             {
                 var garment = doc.GarmentOfPiece(group.Key);
-                if (garment?.FindPiece(group.Key) is { } piece)
+                if (garment?.FindPiece(group.Key) is { SegmentId: null } piece)
                     RemovePoints(garment, piece, group.Select(p => p.Index).ToList());
             }
         });
@@ -2203,14 +2569,21 @@ public sealed class Workspace
                 var (loop, first) = piece.LoopOf(start);
                 loop.RemoveAt(start - first);
             }
-            bool Gone(EdgeRef e) => e.PieceId == piece.Id && e.Edge >= start && e.Edge < start + count;
+            bool Gone(EdgeChain chain) => chain.PieceId == piece.Id && chain.Edges.Any(e => e >= start && e < start + count);
             garment.Seams.RemoveAll(s => Gone(s.A) || Gone(s.B));
             foreach (var seam in garment.Seams)
             {
-                if (seam.A.PieceId == piece.Id && seam.A.Edge >= start + count)
-                    seam.A.Edge -= count;
-                if (seam.B.PieceId == piece.Id && seam.B.Edge >= start + count)
-                    seam.B.Edge -= count;
+                ShiftChain(seam.A);
+                ShiftChain(seam.B);
+            }
+
+            void ShiftChain(EdgeChain chain)
+            {
+                if (chain.PieceId != piece.Id)
+                    return;
+                for (int i = 0; i < chain.Edges.Count; i++)
+                    if (chain.Edges[i] >= start + count)
+                        chain.Edges[i] -= count;
             }
         }
     }
@@ -2227,46 +2600,55 @@ public sealed class Workspace
 
     // ---------------------------------------------------------------- seams
 
-    public Seam? AddSeam(EdgeRef a, EdgeRef b)
+    public Seam? AddSeam(EdgeRef a, EdgeRef b) => AddSeam(EdgeChain.Single(a), EdgeChain.Single(b));
+
+    public Seam? AddSeam(EdgeChain a, EdgeChain b, bool reversed = false)
     {
-        var seam = AddSeams(new[] { (a, b, false) }).FirstOrDefault();
+        var seam = AddSeams(new[] { (a, b, reversed) }).FirstOrDefault();
         if (seam != null)
             SelectSeam(seam.Id);
         return seam;
     }
 
-    /// <summary>
-    /// Sews several pairs of edges as one undo step. Pairs that are invalid, already sewn, or repeated are skipped;
-    /// a pair may also sew two edges of the same piece. Returns the seams added.
-    /// </summary>
     public List<Seam> AddSeams(IReadOnlyList<(EdgeRef A, EdgeRef B, bool Reversed)> pairs)
+        => AddSeams(pairs.Select(p => (EdgeChain.Single(p.A), EdgeChain.Single(p.B), p.Reversed)).ToList());
+
+    /// <summary>
+    /// Sews several pairs of edge chains as one undo step. Chains that are invalid, overlap each other, reuse an edge,
+    /// or are already sewn are skipped; a pair may sew two chains of the same piece. Returns the seams added.
+    /// </summary>
+    public List<Seam> AddSeams(IReadOnlyList<(EdgeChain A, EdgeChain B, bool Reversed)> pairs)
     {
-        var valid = new List<(EdgeRef A, EdgeRef B, bool Reversed)>();
-        var seen = new HashSet<(string, int, string, int)>();
-        static (string, int, string, int) Key(EdgeRef a, EdgeRef b)
-            => string.CompareOrdinal(a.PieceId, b.PieceId) <= 0
-                ? (a.PieceId, a.Edge, b.PieceId, b.Edge)
-                : (b.PieceId, b.Edge, a.PieceId, a.Edge);
+        var valid = new List<(EdgeChain A, EdgeChain B, bool Reversed)>();
+        var claimed = new HashSet<(string, int)>();
         foreach (var pair in pairs)
         {
             var a = pair.A;
             var b = pair.B;
             var garment = Document.GarmentOfPiece(a.PieceId);
-            var pa = garment?.FindPiece(a.PieceId);
-            var pb = garment?.FindPiece(b.PieceId);
-            if (garment == null || pa == null || pb == null
-                || a.Edge < 0 || a.Edge >= pa.EdgeCount || b.Edge < 0 || b.Edge >= pb.EdgeCount)
+            if (garment == null || Document.GarmentOfPiece(b.PieceId) != garment)
                 continue;
-            if (a.PieceId == b.PieceId && a.Edge == b.Edge)
+            var pa = garment.FindPiece(a.PieceId);
+            var pb = garment.FindPiece(b.PieceId);
+            if (pa == null || pb == null || !a.IsContiguous(pa) || !b.IsContiguous(pb))
                 continue;
-            var key = Key(a, b);
-            if (!seen.Add(key))
+            if (a.Overlaps(b))
+                continue;
+            if (a.Edges.Any(e => claimed.Contains((a.PieceId, e))) || b.Edges.Any(e => claimed.Contains((b.PieceId, e))))
+                continue;
+            bool touchesExisting = garment.Seams.Any(s =>
+                ChainOverlaps(s.A, a) || ChainOverlaps(s.B, a) || ChainOverlaps(s.A, b) || ChainOverlaps(s.B, b));
+            if (touchesExisting)
                 continue;
             bool exists = garment.Seams.Any(s =>
-                (s.A.Matches(a.PieceId, a.Edge) && s.B.Matches(b.PieceId, b.Edge))
-                || (s.A.Matches(b.PieceId, b.Edge) && s.B.Matches(a.PieceId, a.Edge)));
-            if (!exists)
-                valid.Add(pair);
+                (s.A.Matches(a) && s.B.Matches(b)) || (s.A.Matches(b) && s.B.Matches(a)));
+            if (exists)
+                continue;
+            foreach (int edge in a.Edges)
+                claimed.Add((a.PieceId, edge));
+            foreach (int edge in b.Edges)
+                claimed.Add((b.PieceId, edge));
+            valid.Add((a.Clone(), b.Clone(), pair.Reversed));
         }
         var created = new List<Seam>();
         if (valid.Count == 0)
@@ -2283,6 +2665,11 @@ public sealed class Workspace
         });
         return created;
     }
+
+    private static bool IsChain(EdgeChain chain) => chain.Edges.Count > 1;
+
+    private static bool ChainOverlaps(EdgeChain existing, EdgeChain candidate)
+        => existing.PieceId == candidate.PieceId && existing.Edges.Any(candidate.Edges.Contains);
 
     public void ReverseSeam(string seamId)
     {

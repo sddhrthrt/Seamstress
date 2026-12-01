@@ -20,5 +20,13 @@ Menu {
     KeyMenuItem { text: tr("Cut Hole"); command: "edit.cutHole"; onTriggered: App.cutHole() }
     MenuSeparator {}
     KeyMenuItem { text: tr("Group Selected Pieces"); command: "edit.group"; onTriggered: App.groupSelection() }
+    KeyMenuItem {
+        text: tr("Convert selection to segment")
+        enabled: {
+            App.selectionRevision
+            return JSON.parse(App.selection()).kind === "pieces"
+        }
+        onTriggered: App.convertSelectedPiecesToSegment()
+    }
     KeyMenuItem { text: tr("Reverse Seam Direction"); command: "edit.reverseSeam"; onTriggered: App.reverseSeam() }
 }

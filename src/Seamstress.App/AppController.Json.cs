@@ -18,6 +18,8 @@ public partial class AppController
     public string Layers()
     {
         var doc = _workspace.Document;
+        var selectedSegment = _workspace.SelectedSegment;
+        bool segmentEditable = selectedSegment != null && _workspace.SegmentTopologyMatches(selectedSegment.Id);
         var sb = new StringBuilder("[");
         bool first = true;
         void Row(string id, string kind, string name, int depth, bool visible, bool expanded, bool selected, bool hasChildren, string extra)
@@ -40,6 +42,24 @@ public partial class AppController
                 _workspace.SelectedLayerId == garment.Id, garment.Pieces.Count + garment.Groups.Count > 0, extra);
             if (!garment.Expanded)
                 continue;
+            var garmentSegments = doc.Segments
+                .Where(segment => doc.GarmentOfPiece(segment.PrototypePieceId)?.Id == garment.Id)
+                .ToList();
+            if (garmentSegments.Count > 0)
+            {
+                Row("segments:" + garment.Id, "segment-root", Lang.T("Segments"), 1, garment.Visible, garment.SegmentsExpanded,
+                    false, true, $",\"garment\":{Q(garment.Id)}");
+                if (garment.SegmentsExpanded)
+                {
+                    foreach (var segment in garmentSegments)
+                    {
+                        var instances = doc.SegmentInstances(segment.Id).Select(piece => piece.Id).ToArray();
+                        Row(segment.Id, "segment", segment.Name, 2, true, false,
+                            _workspace.SelectedSegmentId == segment.Id, false,
+                            $",\"garment\":{Q(garment.Id)},\"prototypePieceId\":{Q(segment.PrototypePieceId)},\"instanceIds\":{JsonSerializer.Serialize(instances)}");
+                    }
+                }
+            }
 
             var order = garment.OrderedLayerIds();
             void Children(string? parent, int depth)
@@ -61,8 +81,10 @@ public partial class AppController
                     if (piece == null || piece.GroupId != parent)
                         continue;
                     var material = doc.FindMaterial(piece.MaterialId);
+                    bool prototype = selectedSegment != null && piece.SegmentId == selectedSegment.Id && piece.Id == selectedSegment.PrototypePieceId;
+                    bool editable = selectedSegment == null ? piece.SegmentId == null : segmentEditable && prototype;
                     Row(piece.Id, "piece", piece.Name, depth, piece.Visible, false, _workspace.SelectedPieces.Contains(piece.Id), false,
-                        $",\"garment\":{Q(garment.Id)},\"groupId\":{Q(piece.GroupId)},\"color\":{Q(material?.Color ?? "#C8CED8")}");
+                        $",\"garment\":{Q(garment.Id)},\"groupId\":{Q(piece.GroupId)},\"color\":{Q(material?.Color ?? "#C8CED8")},\"segmentId\":{Q(piece.SegmentId)},\"locked\":{B(piece.SegmentId != null && !editable)},\"highlighted\":{B(selectedSegment?.IncludesPiece(piece.Id) == true)},\"prototype\":{B(prototype)},\"editable\":{B(editable)}");
                 }
             }
             Children(null, 1);
@@ -234,11 +256,19 @@ public partial class AppController
             var owner = doc.Garments.First(g => g.Seams.Contains(seam));
             var a = owner.FindPiece(seam.A.PieceId);
             var b = owner.FindPiece(seam.B.PieceId);
+            static string ChainLabel(PatternPiece? piece, EdgeChain chain)
+            {
+                if (piece == null || chain.Edges.Count == 0)
+                    return "?";
+                return chain.Edges.Count == 1
+                    ? $"{piece.Name} · edge {chain.Edges[0] + 1}"
+                    : $"{piece.Name} · {chain.Edges.Count} edges";
+            }
             sb.Append(",\"seam\":{\"id\":").Append(Q(seam.Id)).Append(",\"reversed\":").Append(B(seam.Reversed));
-            sb.Append(",\"a\":").Append(Q(a == null ? "?" : $"{a.Name} · edge {seam.A.Edge + 1}"));
-            sb.Append(",\"b\":").Append(Q(b == null ? "?" : $"{b.Name} · edge {seam.B.Edge + 1}"));
-            sb.Append(",\"lengthA\":").Append(N(a == null ? 0 : Outline.EdgeLength(a, seam.A.Edge)));
-            sb.Append(",\"lengthB\":").Append(N(b == null ? 0 : Outline.EdgeLength(b, seam.B.Edge))).Append('}');
+            sb.Append(",\"a\":").Append(Q(ChainLabel(a, seam.A)));
+            sb.Append(",\"b\":").Append(Q(ChainLabel(b, seam.B)));
+            sb.Append(",\"lengthA\":").Append(N(a == null ? 0 : Outline.ChainLength(a, seam.A.Edges)));
+            sb.Append(",\"lengthB\":").Append(N(b == null ? 0 : Outline.ChainLength(b, seam.B.Edges))).Append('}');
         }
 
         sb.Append(",\"presets\":[").Append(string.Join(",", FabricPhysics.Presets.Select(p => Q(p.Preset)))).Append(']');

@@ -57,6 +57,7 @@ public partial class AppController : INotifyPropertyChanged
         AppLog.Write($"Theme: {_settings.Theme}; units: {_settings.Units}");
         _status = Lang.T("Ready");
         _editor = new PatternEditor(_workspace);
+        SyncEditorUnits();
         // Bands start a round width in the units shown: 3 cm or 1¼ in.
         _editor.InsetWidth = Imperial ? 3.175f : PatternEditor.DefaultInsetWidth;
         _simulation = new SimulationController(_workspace, () => _avatar);
@@ -67,7 +68,11 @@ public partial class AppController : INotifyPropertyChanged
         ClothSolver.GpuWithSelfCollision = gpu == "1";
         _workspace.History.Changed += OnDocumentChanged;
         _workspace.SelectionChanged += OnDocumentChanged;
-        _editor.Changed += () => SceneRevision++;
+        _editor.Changed += () =>
+        {
+            SceneRevision++;
+            Notify(nameof(ConstructionTyping));
+        };
         _editor.CutMade += outcome =>
         {
             StatusText = outcome.Problem ?? (outcome.SourcePieces == 1
@@ -443,10 +448,16 @@ public partial class AppController : INotifyPropertyChanged
             if (_editor.Constrain == value)
                 return;
             // Constrained polygon sides come out as round numbers in the units being shown: 1 cm or 1/4 in.
-            _editor.LengthStep = Imperial ? 0.635f : 1f;
+            SyncEditorUnits();
             _editor.Constrain = value;
             Notify();
         }
+    }
+
+    private void SyncEditorUnits()
+    {
+        _editor.LengthStep = Imperial ? 0.635f : 1f;
+        _editor.DisplayUnitToCm = Imperial ? 2.54f : 1f;
     }
 
     /// <summary>Size in centimetres of the squares the 2D grid is showing at its current zoom (see PatternEditor.GridStep).</summary>
@@ -461,6 +472,15 @@ public partial class AppController : INotifyPropertyChanged
             Notify();
         }
     }
+
+    /// <summary>True while a polygon construction field has the keyboard.</summary>
+    public bool ConstructionTyping => _editor.ConstructionTyping;
+
+    public bool ConstructionType(string text) => _editor.ConstructionType(text);
+    public bool ConstructionTab() => _editor.ConstructionTab();
+    public bool ConstructionBackspace() => _editor.ConstructionBackspace();
+    public bool ConstructionEnter() => _editor.ConstructionEnter();
+    public bool ConstructionEscape() => _editor.ConstructionEscape();
 
     public void PointerDown(double x, double y, double tolerance, bool additive)
         => _editor.PointerDown(new Vector2((float)x, (float)y), (float)tolerance, additive);
@@ -488,6 +508,8 @@ public partial class AppController : INotifyPropertyChanged
     /// </summary>
     public void ContextSelect(double x, double y)
     {
+        if (_workspace.SelectedSegmentId != null)
+            return;
         var point = new Vector2((float)x, (float)y);
         if (_editor.HitPiece(point) is { } piece)
         {
@@ -1071,6 +1093,10 @@ public partial class AppController : INotifyPropertyChanged
     public void SetVisible(string id, bool visible) => _workspace.SetVisible(id, visible);
     public void SetExpanded(string id, bool expanded) => _workspace.SetExpanded(id, expanded);
     public void SelectLayer(string id, bool additive) => _workspace.SelectLayer(id, additive);
+    public string ConvertSelectedPiecesToSegment()
+        => _workspace.ConvertPiecesToSegment(_workspace.SelectedPieces)?.Id ?? "";
+    public bool SelectSegment(string id) => _workspace.SelectSegment(id);
+    public void SetSegmentsExpanded(string garmentId, bool expanded) => _workspace.SetSegmentsExpanded(garmentId, expanded);
     public void DeleteLayer(string id) => _workspace.DeleteLayer(id);
 
     public void ReverseSeam()
@@ -1518,6 +1544,7 @@ public partial class AppController : INotifyPropertyChanged
         _simulation.SetPinchRadius((float)(_settings.PinchRadiusCm / 100));
         _settings.MouseSensitivity = Math.Clamp(mouseSensitivity, AppSettings.MinMouseSensitivity, AppSettings.MaxMouseSensitivity);
         Startup.Units = null;
+        SyncEditorUnits();
         _settings.Language = Lang.Languages.Any(l => l.Code == language) ? language : Lang.English;
         ShowLanguage(_settings.Language);
         TrySaveSettings();

@@ -47,7 +47,23 @@ Item {
     function lengthText(cm) { return App.imperial ? (cm / 2.54).toFixed(2) + " in" : cm.toFixed(1) + " cm" }
 
     // Shift keeps proportions in the drawing tools; follow the key itself so the shape reacts without a mouse move.
-    Keys.onPressed: (e) => { if (e.key === Qt.Key_Shift) App.constrain = true }
+    // While a polygon is being drawn, digits and editing keys belong to the construction fields.
+    Keys.onPressed: (e) => {
+        if (e.key === Qt.Key_Shift) { App.constrain = true; return }
+        if (root.scene.tool !== "Polygon" || !root.scene.draft)
+            return
+        if (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab) {
+            if (App.constructionTab()) e.accepted = true
+        } else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
+            if (App.constructionEnter()) e.accepted = true
+        } else if (e.key === Qt.Key_Backspace) {
+            if (App.constructionBackspace()) e.accepted = true
+        } else if (e.key === Qt.Key_Escape) {
+            if (App.constructionEscape()) e.accepted = true
+        } else if (e.text.length === 1 && /[0-9.,]/.test(e.text)) {
+            if (App.constructionType(e.text)) e.accepted = true
+        }
+    }
     Keys.onReleased: (e) => { if (e.key === Qt.Key_Shift) App.constrain = false }
 
     function refresh() {
@@ -222,6 +238,129 @@ Item {
             ctx.fillText(text, px, py + 4)
         }
 
+        // The Polygon construction read-out: follows the pointer and shows a text box around the active number.
+        function constructionGuide(ctx, g) {
+            if (!g)
+                return
+            const ax = root.sx(g.anchor[0]), ay = root.sy(g.anchor[1])
+            const cx = g.cursor ? root.sx(g.cursor[0]) : root.sx(g.preview[0])
+            const cy = g.cursor ? root.sy(g.cursor[1]) : root.sy(g.preview[1])
+            let nx = 0, ny = -1
+            if (g.previous) {
+                const px = root.sx(g.previous[0]), py = root.sy(g.previous[1])
+                const sx = ax - px, sy = ay - py
+                const vx = cx - ax, vy = cy - ay
+                let sideX = -sy, sideY = sx
+                if (sideX * vx + sideY * vy < 0) { sideX = -sideX; sideY = -sideY }
+                const len = Math.hypot(sideX, sideY)
+                if (len > 1e-3) { nx = sideX / len; ny = sideY / len }
+            }
+            if (g.previous && g.interiorAngle !== undefined && g.interiorAngle > 0.5) {
+                // Dotted arc at a fixed screen radius around the previous dot, sweeping the shown angle.
+                const start = Math.atan2(g.previous[1] - g.anchor[1], g.previous[0] - g.anchor[0])
+                const sweep = (g.trackedSide > 0 ? 1 : -1) * g.interiorAngle * Math.PI / 180
+                const radius = 28 / root.zoom
+                ctx.strokeStyle = g.field === "angle" ? root.accent : App.themeAnnotation
+                ctx.lineWidth = 1.5
+                ctx.setLineDash([3, 3])
+                ctx.beginPath()
+                const steps = Math.max(8, Math.ceil(g.interiorAngle / 5))
+                for (let i = 0; i <= steps; i++) {
+                    const a = start + sweep * (i / steps)
+                    const x = root.sx(g.anchor[0] + Math.cos(a) * radius)
+                    const y = root.sy(g.anchor[1] + Math.sin(a) * radius)
+                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                }
+                ctx.stroke()
+                ctx.setLineDash([])
+            }
+            const hasAngle = g.previous !== undefined
+            const distanceActive = g.field === "distance"
+            const angleActive = g.field === "angle"
+            const distanceTyped = distanceActive && g.distanceText.length > 0
+            const angleTyped = angleActive && g.angleText.length > 0
+            const distanceValue = distanceTyped ? g.distanceText : root.lengthText(g.distance)
+            const angleValue = angleTyped ? g.angleText
+                : (g.interiorAngle !== undefined ? g.interiorAngle.toFixed(1) : "")
+            const distancePlaceholder = distanceActive && !distanceTyped ? root.lengthText(g.distance) : ""
+            const anglePlaceholder = angleActive && !angleTyped && g.interiorAngle !== undefined
+                ? g.interiorAngle.toFixed(1) : ""
+            const labelDistance = root.tr("Distance")
+            const labelAngle = root.tr("Angle")
+            const hint = hasAngle ? root.tr("Tab: distance/angle   Enter/click: place") : root.tr("Enter/click: place")
+            const unitDistance = App.imperial ? "in" : "cm"
+            ctx.font = "bold 11px sans-serif"
+            const labelCol = hasAngle
+                ? Math.max(ctx.measureText(labelDistance).width, ctx.measureText(labelAngle).width)
+                : ctx.measureText(labelDistance).width
+            const boxW = Math.max(54, ctx.measureText(distanceValue).width + 16,
+                                  hasAngle ? ctx.measureText(angleValue).width + 16 : 0)
+            const boxH = 16
+            const rowH = 18
+            const rows = hasAngle ? 3 : 2
+            const unitW = Math.max(ctx.measureText(unitDistance).width,
+                                   hasAngle ? ctx.measureText("°  ↰").width : 0)
+            const rowW = 12 + labelCol + 8 + boxW + 6 + unitW + 12
+            const w = Math.max(rowW, ctx.measureText(hint).width + 24)
+            const h = rows * rowH + 12
+            let x = cx + nx * (w / 2 + 10) - w / 2
+            let y = cy + ny * (h / 2 + 10) - h / 2
+            x = Math.max(6, Math.min(root.width - w - 6, x))
+            y = Math.max(6, Math.min(root.height - h - 6, y))
+            ctx.fillStyle = Qt.rgba(0.07, 0.07, 0.09, 0.92)
+            ctx.strokeStyle = App.themeAnnotation
+            ctx.lineWidth = 1
+            ctx.beginPath(); ctx.roundedRect(Math.round(x) + 0.5, Math.round(y) + 0.5, w, h, 5, 5); ctx.fill(); ctx.stroke()
+
+            const boxX = x + 12 + labelCol + 8
+            const boxY1 = y + 6 + 1
+            const boxY2 = y + 6 + rowH + 1
+            ctx.textAlign = "left"
+
+            function fieldBox(boxY, active, typed, placeholder, value) {
+                if (!active) {
+                    ctx.fillStyle = App.themeAnnotationFill
+                    ctx.fillText(value, boxX + 7, boxY + 12)
+                    return
+                }
+                ctx.fillStyle = Qt.rgba(0.04, 0.04, 0.05, 0.96)
+                ctx.strokeStyle = root.accent
+                ctx.lineWidth = 1.2
+                ctx.beginPath(); ctx.roundedRect(Math.round(boxX) + 0.5, Math.round(boxY) + 0.5, boxW, boxH, 3, 3)
+                ctx.fill(); ctx.stroke()
+                if (typed) {
+                    ctx.fillStyle = App.themeAnnotationFill
+                    ctx.fillText(value, boxX + 7, boxY + 12)
+                    const caretX = boxX + 7 + ctx.measureText(value).width + 1
+                    ctx.fillStyle = root.accent
+                    ctx.fillRect(caretX, boxY + 3, 1, 11)
+                } else {
+                    // The number starts empty: caret at the left, with the live value as a dim placeholder.
+                    ctx.fillStyle = root.accent
+                    ctx.fillRect(boxX + 6, boxY + 3, 1, 11)
+                    ctx.fillStyle = App.themeLabelDim
+                    ctx.fillText(placeholder, boxX + 10, boxY + 12)
+                }
+            }
+
+            ctx.font = "bold 11px sans-serif"
+            ctx.fillStyle = App.themeLabelDim
+            ctx.fillText(labelDistance, x + 12, boxY1 + 12)
+            fieldBox(boxY1, distanceActive, distanceTyped, distancePlaceholder, distanceValue)
+            ctx.fillStyle = App.themeLabelDim
+            ctx.fillText(unitDistance, boxX + boxW + 6, boxY1 + 12)
+            if (hasAngle) {
+                ctx.fillStyle = App.themeLabelDim
+                ctx.fillText(labelAngle, x + 12, boxY2 + 12)
+                fieldBox(boxY2, angleActive, angleTyped, anglePlaceholder, angleValue)
+                ctx.fillStyle = App.themeAnnotationFill
+                ctx.fillText("°  " + (g.trackedSide > 0 ? "↰" : "↱"), boxX + boxW + 6, boxY2 + 12)
+            }
+            ctx.font = "10px sans-serif"
+            ctx.fillStyle = App.themeLabelDim
+            ctx.fillText(hint, x + 12, y + 6 + (hasAngle ? 2 : 1) * rowH + 12)
+        }
+
         function withAlpha(hex, alpha) {
             const c = Qt.color(hex)
             return Qt.rgba(c.r, c.g, c.b, alpha)
@@ -302,8 +441,9 @@ Item {
                 traceShape(ctx, p.outline, p.holes)
                 ctx.fillStyle = withAlpha(p.color, p.active ? (root.uv ? 0.5 : 0.62) : 0.28)
                 ctx.fill()
-                ctx.lineWidth = p.selected ? 2.5 : 1.3
-                ctx.strokeStyle = p.selected ? root.accent : (p.active ? App.themeEdgeActive : App.themeEdgeIdle)
+                const highlighted = p.selected || p.highlighted
+                ctx.lineWidth = p.prototype ? 3.5 : highlighted ? 2.5 : 1.3
+                ctx.strokeStyle = highlighted ? root.accent : (p.active ? App.themeEdgeActive : App.themeEdgeIdle)
                 ctx.stroke()
             }
 
@@ -339,7 +479,7 @@ Item {
             }
 
             for (const p of s.pieces) {
-                if (showPoints || p.selected) {
+                if (p.editable && (showPoints || p.selected || p.prototype)) {
                     for (let i = 0; i < p.points.length; i += 2) {
                         const chosen = p.selectedPoint === i / 2 || (p.selectedPoints !== undefined && p.selectedPoints.indexOf(i / 2) >= 0)
                         const r = chosen ? 5 : 3.5
@@ -350,7 +490,7 @@ Item {
                         ctx.strokeRect(root.sx(p.points[i]) - r, root.sy(p.points[i + 1]) - r, 2 * r, 2 * r)
                     }
                 }
-                if (p.controls) {
+                if (p.editable && p.controls) {
                     for (const c of p.controls) {
                         ctx.strokeStyle = App.themeAnnotationDeep
                         ctx.lineWidth = 1
@@ -362,7 +502,7 @@ Item {
                     }
                 }
                 ctx.fillStyle = p.active ? App.themeLabelActive : App.themeLabelDim
-                ctx.font = (p.selected ? "bold " : "") + "12px sans-serif"
+                ctx.font = (p.selected || p.highlighted || p.prototype ? "bold " : "") + "12px sans-serif"
                 ctx.textAlign = "center"
                 const label = root.uv ? p.name + "  ·  " + (App.imperial ? (p.density * 2.54).toFixed(1) + " px/in" : p.density.toFixed(1) + " px/cm") : p.name
                 ctx.fillText(label, root.sx(p.label[0]), root.sy(p.label[1]) + 4)
@@ -464,8 +604,10 @@ Item {
             }
             for (let i = 0; s.measures && i < s.measures.length; i += 5)
                 measure(ctx, s.measures[i], s.measures[i + 1], root.lengthText(s.measures[i + 2]), s.measures[i + 3], s.measures[i + 4])
-            for (let i = 0; s.draftMeasures && i < s.draftMeasures.length; i += 3)
-                measure(ctx, s.draftMeasures[i], s.draftMeasures[i + 1], root.lengthText(s.draftMeasures[i + 2]), 0, 0)
+            const draftMeasures = s.draftMeasures || []
+            const draftLimit = s.construction ? Math.max(0, draftMeasures.length - 3) : draftMeasures.length
+            for (let i = 0; i < draftLimit; i += 3)
+                measure(ctx, draftMeasures[i], draftMeasures[i + 1], root.lengthText(draftMeasures[i + 2]), 0, 0)
             if (s.draftSize)
                 measure(ctx, s.draftSize[0], s.draftSize[1], root.lengthText(s.draftSize[2]) + "  ×  " + root.lengthText(s.draftSize[3]), 0, 0)
             if (s.inset && s.inset.label)
@@ -496,6 +638,8 @@ Item {
                             root.lengthText(s.ruler[4]) + "   " + angle.toFixed(0) + "°", -uy, -ux)
                 }
             }
+            if (s.construction)
+                constructionGuide(ctx, s.construction)
 
             // The selected reference image's frame and handles, above the pattern so they stay reachable.
             if (!root.uv && App.showReferences) {
