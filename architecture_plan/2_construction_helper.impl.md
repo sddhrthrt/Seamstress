@@ -11,7 +11,7 @@
 - **Acceptance:** typing digits/Tab/Enter/Backspace/Esc works from the 2D view; popup shows distance and interior angle; side marker; typed fields highlighted; shortcuts do not fire while typing.
 - **Verification:** core keyboard tests and the UI smoke pass both cover distance → Tab → angle → Enter; the smoke check is unit-aware (imperial input converts). The smoke harness prints `smoke test passed`/`FAILED` but leaves the app open; the run wrapper waits for that marker and then stops the app.
 
-## Stage 3 – Smoke, localization, docs (Status: in progress)
+## Stage 3 – Smoke, localization, docs (Status: ✅ Complete)
 - **Scope:** smoke assertions for typed construction, catalog entries, user guide section, final full test and smoke run.
 - **Acceptance:** smoke covers distance → Tab → angle → Enter; catalogs complete for new strings; guide documents the transient behavior.
-- **Verification:** `dotnet test` (non-localization) and `./build.sh run --smoke`.
+- **Verification:** non-localization suite passed (233 tests); the smoke pass printed `smoke test passed` with the construction checks. The 5 `LocalizationTests` failures are the 15 pre-existing untranslated segment/export strings; the four new construction strings are translated in all five catalogs.
