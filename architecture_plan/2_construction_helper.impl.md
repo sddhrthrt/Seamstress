@@ -15,3 +15,8 @@
 - **Scope:** smoke assertions for typed construction, catalog entries, user guide section, final full test and smoke run.
 - **Acceptance:** smoke covers distance → Tab → angle → Enter; catalogs complete for new strings; guide documents the transient behavior.
 - **Verification:** non-localization suite passed (233 tests); the smoke pass printed `smoke test passed` with the construction checks. The 5 `LocalizationTests` failures are the 15 pre-existing untranslated segment/export strings; the four new construction strings are translated in all five catalogs.
+
+## Stage 4 – Pointer-following text box (Status: ✅ Complete)
+- **Scope:** move the popup with the pointer, add a bordered text box around the active number with the caret at the start, and make Backspace field-only (consumed when empty).
+- **Artifacts:** `construction.cursor` in the scene payload; `constructionGuide` positions at the pointer; text box and caret in `PatternView.qml`; `ConstructionBackspace` keeps the field active when empty.
+- **Verification:** `PolygonConstructionTests` covers empty Backspace staying in the field; non-localization suite passed (234 tests); the smoke pass printed `smoke test passed` with the pointer-position check.

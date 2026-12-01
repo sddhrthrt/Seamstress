@@ -166,12 +166,28 @@ public class PolygonConstructionTests
         Assert.True(editor.ConstructionTyping);
 
         Assert.True(editor.ConstructionBackspace());
-        Assert.False(editor.ConstructionTyping);
+        Assert.True(editor.ConstructionTyping);          // empty, but the field stays active
+        Assert.True(editor.ConstructionBackspace());     // empty: consumed, does nothing
+        Assert.True(editor.ConstructionTyping);
 
         Assert.True(editor.ConstructionTab());
         Assert.True(editor.ConstructionType("360"));
         Assert.True(editor.ConstructionEnter());
         Assert.Equal(2, editor.DraftPointCount);
+    }
+
+    [Fact]
+    public void BackspaceOnEmptyStaysInTheField()
+    {
+        var editor = Editor(out _);
+        editor.PointerDown(new Vector2(0, 0), 1, false);
+        editor.PointerMove(new Vector2(10, 0), 1);
+        Assert.True(editor.ConstructionType("1"));
+        Assert.True(editor.ConstructionBackspace());
+        Assert.True(editor.ConstructionTyping);
+        Assert.True(editor.ConstructionBackspace());     // empty: still consumed, no navigation/delete
+        Assert.True(editor.ConstructionTyping);
+        Assert.Equal(1, editor.DraftPointCount);
     }
 
     [Fact]

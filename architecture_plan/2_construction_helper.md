@@ -24,7 +24,7 @@
 - Before any corner is placed, there is no popup and no construction input.
 - After the first corner, the popup shows `Distance  12.5 cm` — from the last placed point to the preview point.
 - Once `_draft.Count >= 2`, it also shows `Angle  135°  ↰` — the **interior angle** at the previous dot between the incoming side and the preview side, on the tracked side.
-- The popup is anchored at the **previous dot** (the last placed point), offset to the acute side of the angle if possible; with no previous side it sits above the dot. It uses the same visual language as the existing `measure` pill.
+- The popup **follows the pointer**, using the same offset logic as the existing `measure` pill: it sits beside the pointer, offset away from the previous side (or above it with no previous side), and is clamped to the viewport.
 - Existing per-side length labels stay; any label that would overlap the popup is hidden.
 - The preview point remains the current `PolygonPoint(world)` result, including Shift snapping when no field is typed.
 
@@ -32,7 +32,7 @@
 - With at least one placed corner, typing a digit or `.` activates the **Distance** field.
 - The preview is placed exactly that distance from the last point, along the current cursor direction (the angle stays live).
 - Typed distance is exact: it bypasses grid and `LengthStep` snapping. Moving the mouse changes the angle, not the distance.
-- The popup shows the typed text and the unit (`cm`/`in`), with a caret/active highlight.
+- The popup shows the typed text in a bordered **text box** with the unit (`cm`/`in`) outside it. When the field starts empty, the caret is at the left of the box and the live value is a dim placeholder; once typing starts, the typed number is shown with the caret after it.
 
 ### Tab and the angle
 - **Tab** switches to the **Angle** field. The distance value stays locked if it was typed; otherwise the distance stays live from the cursor.
@@ -55,8 +55,10 @@ stateDiagram-v2
     Live --> Angle: Tab (only with a previous side)
     Distance --> Angle: Tab
     Angle --> Distance: Tab
-    Distance --> Live: Esc / Backspace when empty
-    Angle --> Live: Esc / Backspace when empty
+    Distance --> Live: Esc
+    Angle --> Live: Esc
+    note right of Distance: Backspace edits the number and is consumed even when empty
+    note right of Angle: Backspace edits the number and is consumed even when empty
     Distance --> Live: Enter / click places point
     Angle --> Live: Enter / click places point
     Live --> [*]: finish / cancel / tool change
@@ -164,7 +166,7 @@ public bool ConstructionTyping { get; }
 
 Behavior:
 - Digits, `.`, `,`, `-`: append to the active field (or activate Distance if none); accept.
-- `Backspace`: remove the last character; deactivate the field when empty; accept.
+- `Backspace`: remove the last character; keep the field active when it becomes empty and consume the key. An empty field does nothing — it never falls through to delete or navigation.
 - `Tab`: switch Distance ↔ Angle; **Tab from Angle returns to Distance**. Activate Angle even if Distance was not typed, when a previous side exists; accept. Reject when no previous side.
 - `Enter`/`Return`: if construction is active, place the preview point; accept. Otherwise return `false` so the normal polygon finish runs. There is no auto-placement.
 - `Esc`: if construction is active, clear it; accept. Otherwise return `false` so the normal cancel runs.
@@ -206,6 +208,7 @@ Extend the draft block in `PatternEditor.SceneJson`:
   "anchor": [200, 0],
   "previous": [230, 0],
   "preview": [200, 20],
+  "cursor": [200, 20],
   "liveDistance": 20,
   "liveInteriorAngle": 90,
   "distance": 20,
@@ -218,6 +221,7 @@ Extend the draft block in `PatternEditor.SceneJson`:
 }
 ```
 
+- `cursor` is the raw pointer in pattern coordinates; the popup follows it. `preview` is the effective point after typed values and snapping.
 - `distance`/`interiorAngle` are the effective values (typed when present, otherwise live), in cm/degrees.
 - `interiorAngle` is the interior angle at `anchor`, in `[0, 360)`.
 - `liveDistance`/`liveInteriorAngle` are always from the raw cursor, so the popup can show the other field as live.
@@ -226,12 +230,12 @@ Extend the draft block in `PatternEditor.SceneJson`:
 - The preview point is also the last point of `draft`, so the QML already draws the guide line; `construction` drives the popup.
 
 ### 6. Popup rendering
-- Add a `guide` helper in `PatternView.qml` next to `measure` (`:212-222`), drawing a two-row rounded pill:
-  - Row 1: `Distance  <value or typed text> cm/in`
-  - Row 2: `Angle  <value or typed text>°  ↰/↱` (hidden when no previous side)
-  - Active field highlighted; caret drawn as a `|` after the text.
+- Add a `guide` helper in `PatternView.qml` next to `measure` (`:212-222`), drawing a rounded popup:
+  - Row 1: `Distance  [number] cm/in`
+  - Row 2: `Angle  [number]°  ↰/↱` (hidden when no previous side)
+  - The active number sits in a bordered **text box**. When the typed text is empty the caret is at the left of the box and the live value is a dim placeholder; once typing starts the number is shown with the caret after it.
   - Hint row: `Tab: distance/angle   Enter/click: place` (localized).
-- Anchor the popup at the **previous dot** (`construction.anchor`), offset to the acute side of the angle when possible; with no previous side, place it above the dot. Clamp to the viewport.
+- Position the popup at `construction.cursor` (the raw pointer), offset with the same normal logic as the `measure` pill; clamp to the viewport.
 - Draw it after the draft and existing measures so it stays on top.
 - Hide any `draftMeasures` label that would overlap the popup.
 
@@ -259,7 +263,7 @@ The state is never serialized and never enters `History`. Only the final `AddPie
    - Hide any `draftMeasures` label that would overlap the popup.
 4. **QML**
    - Route keys from `PatternView`.
-   - Add the two-row popup at the previous dot and caret.
+   - Add the two-row popup that follows the pointer, with a text box and caret for the active number.
    - Add `App.constructionTyping` to `Main.qml`'s shortcut filter.
 5. **Units/localization**
    - Set `DisplayUnitToCm` from `AppController.Imperial`.
@@ -286,7 +290,8 @@ The state is never serialized and never enters `History`. Only the final `AddPie
 - **Clicking while a field is active**: place the computed preview, not the raw cursor.
 - **Double-click finish**: clear input first, then finish.
 - **Undo/redo during draft**: clear typed values; the draft is transient.
-- **Popup position**: at the previous dot, offset to the acute side of the angle if possible; hide any side label it overlaps.
+- **Popup position**: follows the pointer with the `measure`-style offset; hide any side label it overlaps.
+- **Backspace on an empty number**: consumed, does nothing; it never navigates or deletes.
 
 ## Risks
 | Risk | Mitigation |
@@ -312,4 +317,4 @@ The state is never serialized and never enters `History`. Only the final `AddPie
 4. **Typed angle**: any value in `[0, 360)` is placed verbatim on the tracked side. No acute-supplement conversion; the typed angle is discarded when the point is placed.
 5. **Tab**: toggles Distance ↔ Angle. Tab from Angle returns to Distance.
 6. **Typed distance**: exact; no `LengthStep`/`GridStep` snapping.
-7. **Popup**: anchored at the previous dot, offset to the acute side of the angle if possible; hide any side label it overlaps.
+7. **Popup**: follows the pointer with the `measure`-style offset; the active number sits in a text box, the caret starts at its left, and Backspace edits only that number (an empty number is consumed and does nothing). Hide any side label it overlaps.

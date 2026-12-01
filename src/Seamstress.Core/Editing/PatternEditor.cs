@@ -624,8 +624,8 @@ public sealed class PatternEditor
             _construction.AngleText = _construction.AngleText.Length > 0 ? _construction.AngleText[..^1] : "";
         else
             _construction.DistanceText = _construction.DistanceText.Length > 0 ? _construction.DistanceText[..^1] : "";
-        if ((_construction.Field == ConstructionField.Angle ? _construction.AngleText : _construction.DistanceText).Length == 0)
-            _construction.Field = ConstructionField.None;
+        // Keep the field active when it becomes empty: Backspace is consumed and does nothing rather than
+        // falling through to the normal delete/navigate shortcut.
         RefreshDraftCursor();
         Changed?.Invoke();
         return true;
@@ -2525,6 +2525,8 @@ public sealed class PatternEditor
                 }
                 sb.Append(",\"preview\":[");
                 sb.Append(inv, $"{guide.Preview.X:0.###},{guide.Preview.Y:0.###}]");
+                sb.Append(",\"cursor\":[");
+                sb.Append(inv, $"{_draftCursorRaw.X:0.###},{_draftCursorRaw.Y:0.###}]");
                 sb.Append(inv, $",\"liveDistance\":{guide.LiveDistance:0.###}");
                 if (guide.LiveInteriorAngle is { } liveAngle)
                     sb.Append(inv, $",\"liveInteriorAngle\":{liveAngle:0.###}");

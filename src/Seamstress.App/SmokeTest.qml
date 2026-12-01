@@ -66,7 +66,9 @@ QtObject {
         App.constructionType("30")
         const guideDistance = scene().construction
         check("construction distance typed", guideDistance && guideDistance.field === "distance"
-              && guideDistance.distanceText === "30")
+              && guideDistance.distanceText === "30" && guideDistance.cursor
+              && Math.abs(guideDistance.cursor[0] - 30) < 0.01
+              && Math.abs(guideDistance.cursor[1] - 110) < 0.01)
         App.constructionTab()
         App.constructionType("90")
         const guideAngle = scene().construction

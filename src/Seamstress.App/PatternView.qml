@@ -238,60 +238,105 @@ Item {
             ctx.fillText(text, px, py + 4)
         }
 
-        // The Polygon construction read-out: distance and interior angle at the previous dot.
+        // The Polygon construction read-out: follows the pointer and shows a text box around the active number.
         function constructionGuide(ctx, g) {
             if (!g)
                 return
             const ax = root.sx(g.anchor[0]), ay = root.sy(g.anchor[1])
+            const cx = g.cursor ? root.sx(g.cursor[0]) : root.sx(g.preview[0])
+            const cy = g.cursor ? root.sy(g.cursor[1]) : root.sy(g.preview[1])
             let nx = 0, ny = -1
             if (g.previous) {
                 const px = root.sx(g.previous[0]), py = root.sy(g.previous[1])
                 const sx = ax - px, sy = ay - py
-                const vx = root.sx(g.preview[0]) - ax, vy = root.sy(g.preview[1]) - ay
-                let cx = -sy, cy = sx
-                if (cx * vx + cy * vy < 0) { cx = -cx; cy = -cy }
-                const len = Math.hypot(cx, cy)
-                if (len > 1e-3) { nx = cx / len; ny = cy / len }
+                const vx = cx - ax, vy = cy - ay
+                let sideX = -sy, sideY = sx
+                if (sideX * vx + sideY * vy < 0) { sideX = -sideX; sideY = -sideY }
+                const len = Math.hypot(sideX, sideY)
+                if (len > 1e-3) { nx = sideX / len; ny = sideY / len }
             }
             const hasAngle = g.previous !== undefined
-            const distanceText = (g.field === "distance" && g.distanceText.length > 0
-                ? g.distanceText : root.lengthText(g.distance))
-                + (g.field === "distance" ? "|" : "")
-            const angleValue = g.field === "angle" && g.angleText.length > 0
-                ? g.angleText : (g.interiorAngle !== undefined ? g.interiorAngle.toFixed(1) : "")
-            const angleText = hasAngle
-                ? angleValue + "°  " + (g.trackedSide > 0 ? "↰" : "↱") + (g.field === "angle" ? "|" : "")
-                : ""
+            const distanceActive = g.field === "distance"
+            const angleActive = g.field === "angle"
+            const distanceTyped = distanceActive && g.distanceText.length > 0
+            const angleTyped = angleActive && g.angleText.length > 0
+            const distanceValue = distanceTyped ? g.distanceText : root.lengthText(g.distance)
+            const angleValue = angleTyped ? g.angleText
+                : (g.interiorAngle !== undefined ? g.interiorAngle.toFixed(1) : "")
+            const distancePlaceholder = distanceActive && !distanceTyped ? root.lengthText(g.distance) : ""
+            const anglePlaceholder = angleActive && !angleTyped && g.interiorAngle !== undefined
+                ? g.interiorAngle.toFixed(1) : ""
             const labelDistance = root.tr("Distance")
             const labelAngle = root.tr("Angle")
             const hint = hasAngle ? root.tr("Tab: distance/angle   Enter/click: place") : root.tr("Enter/click: place")
+            const unitDistance = App.imperial ? "in" : "cm"
             ctx.font = "bold 11px sans-serif"
-            const w1 = ctx.measureText(labelDistance + "  " + distanceText).width
-            const w2 = hasAngle ? ctx.measureText(labelAngle + "  " + angleText).width : 0
-            const w3 = ctx.measureText(hint).width
-            const w = Math.max(w1, w2, w3) + 24
+            const labelCol = hasAngle
+                ? Math.max(ctx.measureText(labelDistance).width, ctx.measureText(labelAngle).width)
+                : ctx.measureText(labelDistance).width
+            const boxW = Math.max(54, ctx.measureText(distanceValue).width + 16,
+                                  hasAngle ? ctx.measureText(angleValue).width + 16 : 0)
+            const boxH = 16
             const rowH = 18
             const rows = hasAngle ? 3 : 2
+            const unitW = Math.max(ctx.measureText(unitDistance).width,
+                                   hasAngle ? ctx.measureText("°  ↰").width : 0)
+            const rowW = 12 + labelCol + 8 + boxW + 6 + unitW + 12
+            const w = Math.max(rowW, ctx.measureText(hint).width + 24)
             const h = rows * rowH + 12
-            let x = ax + nx * (w / 2 + 16) - w / 2
-            let y = ay + ny * (h / 2 + 16) - h / 2
+            let x = cx + nx * (w / 2 + 10) - w / 2
+            let y = cy + ny * (h / 2 + 10) - h / 2
             x = Math.max(6, Math.min(root.width - w - 6, x))
             y = Math.max(6, Math.min(root.height - h - 6, y))
             ctx.fillStyle = Qt.rgba(0.07, 0.07, 0.09, 0.92)
             ctx.strokeStyle = App.themeAnnotation
             ctx.lineWidth = 1
             ctx.beginPath(); ctx.roundedRect(Math.round(x) + 0.5, Math.round(y) + 0.5, w, h, 5, 5); ctx.fill(); ctx.stroke()
-            const activeRow = g.field === "distance" ? 0 : g.field === "angle" ? 1 : -1
-            if (activeRow >= 0) {
-                ctx.fillStyle = Qt.rgba(1, 1, 1, 0.08)
-                ctx.beginPath(); ctx.roundedRect(Math.round(x) + 4.5, Math.round(y) + 4 + activeRow * rowH, w - 9, rowH, 3, 3); ctx.fill()
-            }
+
+            const boxX = x + 12 + labelCol + 8
+            const boxY1 = y + 6 + 1
+            const boxY2 = y + 6 + rowH + 1
             ctx.textAlign = "left"
+
+            function fieldBox(boxY, active, typed, placeholder, value) {
+                if (!active) {
+                    ctx.fillStyle = App.themeAnnotationFill
+                    ctx.fillText(value, boxX + 7, boxY + 12)
+                    return
+                }
+                ctx.fillStyle = Qt.rgba(0.04, 0.04, 0.05, 0.96)
+                ctx.strokeStyle = root.accent
+                ctx.lineWidth = 1.2
+                ctx.beginPath(); ctx.roundedRect(Math.round(boxX) + 0.5, Math.round(boxY) + 0.5, boxW, boxH, 3, 3)
+                ctx.fill(); ctx.stroke()
+                if (typed) {
+                    ctx.fillStyle = App.themeAnnotationFill
+                    ctx.fillText(value, boxX + 7, boxY + 12)
+                    const caretX = boxX + 7 + ctx.measureText(value).width + 1
+                    ctx.fillStyle = root.accent
+                    ctx.fillRect(caretX, boxY + 3, 1, 11)
+                } else {
+                    // The number starts empty: caret at the left, with the live value as a dim placeholder.
+                    ctx.fillStyle = root.accent
+                    ctx.fillRect(boxX + 6, boxY + 3, 1, 11)
+                    ctx.fillStyle = App.themeLabelDim
+                    ctx.fillText(placeholder, boxX + 10, boxY + 12)
+                }
+            }
+
             ctx.font = "bold 11px sans-serif"
-            ctx.fillStyle = App.themeAnnotationFill
-            ctx.fillText(labelDistance + "  " + distanceText, x + 12, y + 6 + 13)
-            if (hasAngle)
-                ctx.fillText(labelAngle + "  " + angleText, x + 12, y + 6 + rowH + 13)
+            ctx.fillStyle = App.themeLabelDim
+            ctx.fillText(labelDistance, x + 12, boxY1 + 12)
+            fieldBox(boxY1, distanceActive, distanceTyped, distancePlaceholder, distanceValue)
+            ctx.fillStyle = App.themeLabelDim
+            ctx.fillText(unitDistance, boxX + boxW + 6, boxY1 + 12)
+            if (hasAngle) {
+                ctx.fillStyle = App.themeLabelDim
+                ctx.fillText(labelAngle, x + 12, boxY2 + 12)
+                fieldBox(boxY2, angleActive, angleTyped, anglePlaceholder, angleValue)
+                ctx.fillStyle = App.themeAnnotationFill
+                ctx.fillText("°  " + (g.trackedSide > 0 ? "↰" : "↱"), boxX + boxW + 6, boxY2 + 12)
+            }
             ctx.font = "10px sans-serif"
             ctx.fillStyle = App.themeLabelDim
             ctx.fillText(hint, x + 12, y + 6 + (hasAngle ? 2 : 1) * rowH + 12)

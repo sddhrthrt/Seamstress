@@ -227,14 +227,16 @@ New pieces go into the active garment. If there is none, one is created.
 While you draw, each side shows its length; a rectangle shows its width and height and an ellipse its size
 across. Shift can be pressed or released in the middle of a drag.
 
-The Polygon tool also shows a construction popup at the previous dot. After the first dot it shows the
+The Polygon tool also shows a construction popup beside the pointer. After the first dot it shows the
 distance to the preview; after the second dot it also shows the **interior angle** between the previous side
 and the next one. Type a number to set the distance exactly, press **Tab** to switch to the angle, and type
-an angle in degrees. The angle is measured on the side the guide tracks (it starts on the acute side and
-stays there), so `180°` continues straight, `90°` turns perpendicular, and reflex angles are allowed. **Tab**
-from the angle returns to the distance. Press **Enter** or click to place the dot at that exact point. The
-typed distance and angle are construction guides only: they are not saved and disappear once the dot is
-placed. With no typed value, Shift still snaps the side; a typed value is used exactly.
+an angle in degrees. The active number sits in a text box, with the caret at the left when it starts empty;
+**Backspace** only edits that number and does nothing when it is empty. The angle is measured on the side the
+guide tracks (it starts on the acute side and stays there), so `180°` continues straight, `90°` turns
+perpendicular, and reflex angles are allowed. **Tab** from the angle returns to the distance. Press **Enter**
+or click to place the dot at that exact point. The typed distance and angle are construction guides only:
+they are not saved and disappear once the dot is placed. With no typed value, Shift still snaps the side; a
+typed value is used exactly.
 
 ### Moving, rotating and scaling pieces in 2D
 
