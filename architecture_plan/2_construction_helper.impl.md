@@ -1,0 +1,17 @@
+# Construction Helper Implementation Tracking
+
+## Stage 1 – Core guide and input (Status: ✅ Complete)
+- **Scope:** transient construction state, interior-angle geometry, distance/angle parsing, keyboard API, click/Enter placement, scene payload.
+- **Files:** `src/Seamstress.Core/Editing/PatternEditor.cs`, `src/Seamstress.App/AppController.cs` (unit scale), tests.
+- **Acceptance:** first dot has no guide; first side distance only; interior angle tracked from the acute side and kept; typed angle `[0, 360)` verbatim; typed distance exact; Enter/click place; state clears after placement.
+- **Verification:** `PolygonConstructionTests` covers the guide, tracked/reflex angle, exact distance, imperial conversion, click/Enter placement, Tab/Backspace/Esc, and invalid input; full non-localization suite passed (232 tests).
+
+## Stage 2 – QML popup and key routing (Status: in progress)
+- **Scope:** `PatternView.qml` key handling and popup at the previous dot, `Main.qml` shortcut suppression, `AppController` construction API/property notifications.
+- **Acceptance:** typing digits/Tab/Enter/Backspace/Esc works from the 2D view; popup shows distance and interior angle; side marker; typed fields highlighted; shortcuts do not fire while typing.
+- **Verification:** core keyboard tests and a focused UI smoke run.
+
+## Stage 3 – Smoke, localization, docs (Status: pending)
+- **Scope:** smoke assertions for typed construction, catalog entries, user guide section, final full test and smoke run.
+- **Acceptance:** smoke covers distance → Tab → angle → Enter; catalogs complete for new strings; guide documents the transient behavior.
+- **Verification:** `dotnet test` (non-localization) and `./build.sh run --smoke`.

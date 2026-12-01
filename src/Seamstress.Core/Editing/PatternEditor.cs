@@ -48,6 +48,30 @@ public sealed class PatternEditor
 
     private enum ReferenceHandle { None, TopLeft, TopRight, BottomRight, BottomLeft, Rotate }
 
+    private enum ConstructionField { None, Distance, Angle }
+
+    private sealed class ConstructionInput
+    {
+        public ConstructionField Field;
+        public string DistanceText = "";
+        public string AngleText = "";
+        public int TrackedSide; // 0 until chosen; then +1 or -1 for the current vertex
+        public bool Active => Field != ConstructionField.None;
+    }
+
+    private readonly record struct ConstructionGuide(
+        Vector2 Anchor,
+        Vector2? Previous,
+        Vector2 Preview,
+        float LiveDistance,
+        float? LiveInteriorAngle,
+        float Distance,
+        float? InteriorAngle,
+        int Side,
+        ConstructionField Field,
+        bool DistanceValid,
+        bool AngleValid);
+
     /// <summary>Sizes of the 2D handles in screen pixels: the length of the arrows and the radius of the ring.</summary>
     public const float GizmoArrow = 64, GizmoRing = 88;
 
@@ -74,6 +98,7 @@ public sealed class PatternEditor
     private readonly List<Vector2> _draft = new();
     private Vector2? _draftCursor;
     private Vector2 _draftCursorRaw;
+    private readonly ConstructionInput _construction = new();
     private EdgeRef? _hoverEdge;
     private EdgeChain? _sewChainA;
     private EdgeChain? _sewChainB;
@@ -280,6 +305,26 @@ public sealed class PatternEditor
     /// <summary>Size in centimetres of the grid squares the 2D view shows; Shift snaps points and pieces to it.</summary>
     public float GridStep { get; set; } = 1f;
 
+    /// <summary>Centimetres per displayed length unit: 1 metric, 2.54 imperial.</summary>
+    public float DisplayUnitToCm { get; set; } = 1f;
+
+    /// <summary>True while a polygon construction field has the keyboard.</summary>
+    public bool ConstructionTyping => _construction.Active;
+
+    /// <summary>True when Tab has the angle field active.</summary>
+    public bool ConstructionAngleField => _construction.Field == ConstructionField.Angle;
+
+    /// <summary>How many corners have been placed in the polygon being drawn.</summary>
+    public int DraftPointCount => _draft.Count;
+
+    /// <summary>The effective construction distance in centimetres, or null with no draft.</summary>
+    public float? ConstructionDistance => BuildGuide(_draftCursorRaw)?.Distance;
+
+    /// <summary>The effective interior angle in degrees, or null with no previous side.</summary>
+    public float? ConstructionInteriorAngle => BuildGuide(_draftCursorRaw)?.InteriorAngle;
+
+    public int ConstructionTrackedSide => _construction.TrackedSide;
+
     private Vector2 SnapToGrid(Vector2 world)
         => GridStep > 0 ? new Vector2(MathF.Round(world.X / GridStep), MathF.Round(world.Y / GridStep)) * GridStep : world;
 
@@ -377,18 +422,243 @@ public sealed class PatternEditor
 
     private Vector2 PolygonPoint(Vector2 world)
     {
-        if (!_constrain || _draft.Count == 0)
+        if (_draft.Count == 0)
             return world;
-        var from = _draft[^1];
-        var d = world - from;
-        float length = d.Length();
-        if (length < 1e-4f)
-            return world;
-        const float angleStep = MathF.PI / 12;
-        float angle = MathF.Round(MathF.Atan2(d.Y, d.X) / angleStep) * angleStep;
-        if (LengthStep > 0)
-            length = MathF.Max(LengthStep, MathF.Round(length / LengthStep) * LengthStep);
-        return from + new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * length;
+        return BuildGuide(world)?.Preview ?? world;
+    }
+
+    private ConstructionGuide? BuildGuide(Vector2 world)
+    {
+        if (_draft.Count == 0)
+            return null;
+
+        Vector2 anchor = _draft[^1];
+        Vector2? previous = _draft.Count >= 2 ? _draft[^2] : null;
+        Vector2 raw = world - anchor;
+        float liveDistance = raw.Length();
+        Vector2 outDir = liveDistance > 1e-6f
+            ? raw / liveDistance
+            : previous is { } fallback ? Vector2.Normalize(anchor - fallback) : Vector2.UnitX;
+        if (!float.IsFinite(outDir.X) || !float.IsFinite(outDir.Y))
+            outDir = Vector2.UnitX;
+
+        bool distanceTyped = _construction.DistanceText.Length > 0;
+        bool distanceValid = true;
+        float? typedDistance = null;
+        if (distanceTyped)
+        {
+            if (TryParseDistance(_construction.DistanceText, out float value))
+                typedDistance = value;
+            else
+                distanceValid = false;
+        }
+
+        bool angleTyped = _construction.AngleText.Length > 0;
+        bool angleValid = true;
+        float? typedAngle = null;
+        if (angleTyped)
+        {
+            if (TryParseAngle(_construction.AngleText, out float value))
+                typedAngle = value;
+            else
+                angleValid = false;
+        }
+
+        int side = 0;
+        float? liveInterior = null;
+        float? interior = null;
+        Vector2 direction;
+
+        if (previous is { } prev)
+        {
+            Vector2 back = prev - anchor;
+            back = back.LengthSquared() > 1e-12f ? Vector2.Normalize(back) : -outDir;
+            float turn = MathF.Atan2(Cross(back, outDir), Vector2.Dot(back, outDir));
+            if (_construction.TrackedSide == 0)
+                _construction.TrackedSide = turn > 1e-6f ? 1 : turn < -1e-6f ? -1 : 1;
+            side = _construction.TrackedSide;
+            liveInterior = InteriorDegrees(back, outDir, side);
+
+            if (typedAngle is { } typed)
+            {
+                direction = Rotate(back, side * typed * MathF.PI / 180f);
+                interior = NormalizeDegrees(typed);
+            }
+            else if (_constrain)
+            {
+                direction = SnapDirection(outDir);
+                interior = InteriorDegrees(back, direction, side);
+            }
+            else
+            {
+                direction = outDir;
+                interior = liveInterior;
+            }
+        }
+        else
+        {
+            direction = _constrain ? SnapDirection(outDir) : outDir;
+        }
+
+        float distance;
+        if (typedDistance is { } exact)
+            distance = exact;
+        else if (liveDistance < 1e-4f)
+            distance = 0;
+        else if (_constrain && LengthStep > 0)
+            distance = MathF.Max(LengthStep, MathF.Round(liveDistance / LengthStep) * LengthStep);
+        else
+            distance = liveDistance;
+
+        return new ConstructionGuide(anchor, previous, anchor + direction * distance, liveDistance,
+            liveInterior, distance, interior, side, _construction.Field, distanceValid, angleValid);
+    }
+
+    private static float Cross(Vector2 a, Vector2 b) => a.X * b.Y - a.Y * b.X;
+
+    private static Vector2 Rotate(Vector2 value, float radians)
+    {
+        float cos = MathF.Cos(radians), sin = MathF.Sin(radians);
+        return new Vector2(value.X * cos - value.Y * sin, value.X * sin + value.Y * cos);
+    }
+
+    private static Vector2 SnapDirection(Vector2 direction)
+    {
+        const float step = MathF.PI / 12;
+        float angle = MathF.Round(MathF.Atan2(direction.Y, direction.X) / step) * step;
+        return new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+    }
+
+    private static float InteriorDegrees(Vector2 back, Vector2 direction, int side)
+    {
+        float turn = MathF.Atan2(Cross(back, direction), Vector2.Dot(back, direction));
+        return NormalizeDegrees((side > 0 ? turn : -turn) * 180f / MathF.PI);
+    }
+
+    private static float NormalizeDegrees(float degrees)
+    {
+        degrees %= 360f;
+        return degrees < 0 ? degrees + 360f : degrees;
+    }
+
+    private bool TryParseDistance(string text, out float centimetres)
+    {
+        centimetres = 0;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        text = text.Replace(',', '.');
+        if (!float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value)
+            || !float.IsFinite(value) || value <= 0)
+            return false;
+        centimetres = value * DisplayUnitToCm;
+        return float.IsFinite(centimetres) && centimetres > 0;
+    }
+
+    private static bool TryParseAngle(string text, out float degrees)
+    {
+        degrees = 0;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        text = text.Replace(',', '.');
+        return float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out degrees)
+            && float.IsFinite(degrees) && degrees >= 0 && degrees < 360;
+    }
+
+    private void ClearConstruction()
+    {
+        _construction.Field = ConstructionField.None;
+        _construction.DistanceText = "";
+        _construction.AngleText = "";
+        _construction.TrackedSide = 0;
+    }
+
+    private void RefreshDraftCursor() => _draftCursor = PolygonPoint(_draftCursorRaw);
+
+    /// <summary>Types into the active construction field, or starts the distance field.</summary>
+    public bool ConstructionType(string text)
+    {
+        if (_tool != PatternTool.Polygon || _draft.Count == 0 || string.IsNullOrEmpty(text))
+            return false;
+        if (_construction.Field == ConstructionField.Angle && _draft.Count < 2)
+            return false;
+        foreach (char c in text)
+        {
+            if ((c < '0' || c > '9') && c != '.' && c != ',')
+                return false;
+        }
+        if (_construction.Field == ConstructionField.None)
+            _construction.Field = ConstructionField.Distance;
+        string current = _construction.Field == ConstructionField.Angle ? _construction.AngleText : _construction.DistanceText;
+        if (current.Length + text.Length > 12)
+            return false;
+        if (_construction.Field == ConstructionField.Angle)
+            _construction.AngleText = current + text;
+        else
+            _construction.DistanceText = current + text;
+        RefreshDraftCursor();
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Tab: switches distance ↔ angle. With no previous side the angle is unavailable.</summary>
+    public bool ConstructionTab()
+    {
+        if (_tool != PatternTool.Polygon || _draft.Count == 0)
+            return false;
+        if (_draft.Count < 2)
+            return true;
+        _construction.Field = _construction.Field == ConstructionField.Angle
+            ? ConstructionField.Distance
+            : ConstructionField.Angle;
+        RefreshDraftCursor();
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Backspace: edits the active construction field.</summary>
+    public bool ConstructionBackspace()
+    {
+        if (_tool != PatternTool.Polygon || _draft.Count == 0 || _construction.Field == ConstructionField.None)
+            return false;
+        if (_construction.Field == ConstructionField.Angle)
+            _construction.AngleText = _construction.AngleText.Length > 0 ? _construction.AngleText[..^1] : "";
+        else
+            _construction.DistanceText = _construction.DistanceText.Length > 0 ? _construction.DistanceText[..^1] : "";
+        if ((_construction.Field == ConstructionField.Angle ? _construction.AngleText : _construction.DistanceText).Length == 0)
+            _construction.Field = ConstructionField.None;
+        RefreshDraftCursor();
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Enter: places the construction point when input is active; otherwise the polygon finish runs.</summary>
+    public bool ConstructionEnter()
+    {
+        if (_tool != PatternTool.Polygon || _draft.Count == 0)
+            return false;
+        if (!_construction.Active && _construction.DistanceText.Length == 0 && _construction.AngleText.Length == 0)
+            return false;
+        if (BuildGuide(_draftCursorRaw) is not { } guide || !guide.DistanceValid || !guide.AngleValid
+            || guide.Distance <= 1e-4f)
+            return true;
+        _draft.Add(guide.Preview);
+        ClearConstruction();
+        RefreshDraftCursor();
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Esc: clears the typed construction values; a second Esc cancels the polygon.</summary>
+    public bool ConstructionEscape()
+    {
+        if (_tool != PatternTool.Polygon || _draft.Count == 0)
+            return false;
+        if (!_construction.Active && _construction.DistanceText.Length == 0 && _construction.AngleText.Length == 0)
+            return false;
+        ClearConstruction();
+        RefreshDraftCursor();
+        Changed?.Invoke();
+        return true;
     }
 
     private void Measure(params EdgeRef[] edges)
@@ -1254,10 +1524,24 @@ public sealed class PatternEditor
                     }
                     else
                     {
-                        var corner = PolygonPoint(world);
-                        _draft.Add(corner);
-                        _draftCursorRaw = world;
-                        _draftCursor = corner;
+                        if (_construction.Active)
+                        {
+                            var guide = BuildGuide(_draftCursorRaw);
+                            if (guide is not { } placed || !placed.DistanceValid || !placed.AngleValid
+                                || placed.Distance <= 1e-4f)
+                                break;
+                            _draft.Add(placed.Preview);
+                            ClearConstruction();
+                            _draftCursorRaw = world;
+                            _draftCursor = PolygonPoint(world);
+                        }
+                        else
+                        {
+                            var corner = PolygonPoint(world);
+                            _draft.Add(corner);
+                            _draftCursorRaw = world;
+                            _draftCursor = corner;
+                        }
                         Changed?.Invoke();
                     }
                     break;
@@ -1616,6 +1900,8 @@ public sealed class PatternEditor
         var outline = _draft.ToList();
         _draft.Clear();
         _draftCursor = null;
+        _draftCursorRaw = default;
+        ClearConstruction();
         if (outline.Count >= 3)
             _workspace.AddPiece(outline, Lang.N("Piece"));
         Changed?.Invoke();
@@ -1808,9 +2094,11 @@ public sealed class PatternEditor
             || Vector2.Distance(a1, b0) <= tolerance || Vector2.Distance(a1, b1) <= tolerance;
     }
 
-    /// <summary>Enter: completes the polygon being drawn.</summary>
+    /// <summary>Enter: places the construction point, or completes the polygon when no construction input is active.</summary>
     public void Confirm()
     {
+        if (_tool == PatternTool.Polygon && ConstructionEnter())
+            return;
         if (_tool == PatternTool.Polygon && _draft.Count >= 3)
             FinishPolygon();
         else if (_tool == PatternTool.InsetBand)
@@ -1827,6 +2115,8 @@ public sealed class PatternEditor
         _drag = Drag.None;
         _draft.Clear();
         _draftCursor = null;
+        _draftCursorRaw = default;
+        ClearConstruction();
         ClearSewChains();
         _hoverEdge = null;
         _measured.Clear();
@@ -2217,6 +2507,38 @@ public sealed class PatternEditor
                     sb.Append(i == 0 ? "" : ",").Append(inv, $"{mid.X:0.###},{mid.Y:0.###},{Vector2.Distance(draft[i], draft[i + 1]):0.###}");
                 }
                 sb.Append(']');
+            }
+            if (_tool == PatternTool.Polygon && BuildGuide(_draftCursorRaw) is { } guide)
+            {
+                string field = guide.Field switch
+                {
+                    ConstructionField.Distance => "distance",
+                    ConstructionField.Angle => "angle",
+                    _ => "none",
+                };
+                sb.Append(",\"construction\":{\"anchor\":[");
+                sb.Append(inv, $"{guide.Anchor.X:0.###},{guide.Anchor.Y:0.###}]");
+                if (guide.Previous is { } previous)
+                {
+                    sb.Append(",\"previous\":[");
+                    sb.Append(inv, $"{previous.X:0.###},{previous.Y:0.###}]");
+                }
+                sb.Append(",\"preview\":[");
+                sb.Append(inv, $"{guide.Preview.X:0.###},{guide.Preview.Y:0.###}]");
+                sb.Append(inv, $",\"liveDistance\":{guide.LiveDistance:0.###}");
+                if (guide.LiveInteriorAngle is { } liveAngle)
+                    sb.Append(inv, $",\"liveInteriorAngle\":{liveAngle:0.###}");
+                sb.Append(inv, $",\"distance\":{guide.Distance:0.###}");
+                if (guide.InteriorAngle is { } angle)
+                    sb.Append(inv, $",\"interiorAngle\":{angle:0.###}");
+                sb.Append(",\"trackedSide\":").Append(guide.Side);
+                sb.Append(",\"field\":").Append(Q(field));
+                sb.Append(",\"distanceText\":").Append(Q(_construction.DistanceText));
+                sb.Append(",\"angleText\":").Append(Q(_construction.AngleText));
+                sb.Append(",\"distanceValid\":").Append(guide.DistanceValid ? "true" : "false");
+                sb.Append(",\"angleValid\":").Append(guide.AngleValid ? "true" : "false");
+                sb.Append(",\"active\":").Append(_construction.Active ? "true" : "false");
+                sb.Append('}');
             }
         }
         // Pictures drawn behind the pattern: position and size in pattern centimetres, centre and Y up.

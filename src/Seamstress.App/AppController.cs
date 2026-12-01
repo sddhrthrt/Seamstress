@@ -57,6 +57,7 @@ public partial class AppController : INotifyPropertyChanged
         AppLog.Write($"Theme: {_settings.Theme}; units: {_settings.Units}");
         _status = Lang.T("Ready");
         _editor = new PatternEditor(_workspace);
+        SyncEditorUnits();
         // Bands start a round width in the units shown: 3 cm or 1¼ in.
         _editor.InsetWidth = Imperial ? 3.175f : PatternEditor.DefaultInsetWidth;
         _simulation = new SimulationController(_workspace, () => _avatar);
@@ -443,10 +444,16 @@ public partial class AppController : INotifyPropertyChanged
             if (_editor.Constrain == value)
                 return;
             // Constrained polygon sides come out as round numbers in the units being shown: 1 cm or 1/4 in.
-            _editor.LengthStep = Imperial ? 0.635f : 1f;
+            SyncEditorUnits();
             _editor.Constrain = value;
             Notify();
         }
+    }
+
+    private void SyncEditorUnits()
+    {
+        _editor.LengthStep = Imperial ? 0.635f : 1f;
+        _editor.DisplayUnitToCm = Imperial ? 2.54f : 1f;
     }
 
     /// <summary>Size in centimetres of the squares the 2D grid is showing at its current zoom (see PatternEditor.GridStep).</summary>
@@ -1524,6 +1531,7 @@ public partial class AppController : INotifyPropertyChanged
         _simulation.SetPinchRadius((float)(_settings.PinchRadiusCm / 100));
         _settings.MouseSensitivity = Math.Clamp(mouseSensitivity, AppSettings.MinMouseSensitivity, AppSettings.MaxMouseSensitivity);
         Startup.Units = null;
+        SyncEditorUnits();
         _settings.Language = Lang.Languages.Any(l => l.Code == language) ? language : Lang.English;
         ShowLanguage(_settings.Language);
         TrySaveSettings();
