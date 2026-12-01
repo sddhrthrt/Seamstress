@@ -3,11 +3,11 @@
 ## Context and Goal
 - Drawing a polygon currently shows a length label for every side, including the side from the last placed point to the cursor (`PatternEditor.SceneJson` → `draftMeasures`, drawn by `PatternView.qml`'s `measure`).
 - The user wants a **construction helper** while the Polygon tool is active:
-  - Move the mouse after placing a point → a popup shows the distance from the previous point.
-  - Once a previous side exists → the popup also shows the acute angle from that previous side, with the side (left/right) it turns to.
+  - The first dot has no distance or angle guide.
+  - After the first dot, moving the mouse shows the distance from it. Once a previous side exists, the popup also shows the **interior angle** at the previous dot.
   - Type a number → it becomes the exact distance of the next point.
-  - Press **Tab**, type another number → it becomes the exact angle of the next side, on the acute-angle side chosen by the cursor.
-  - The next dot is placed at that exact point (Enter or click).
+  - Press **Tab**, type another number → it becomes the exact interior angle of the next side. The angle is tracked from the acute side and stays on that side; any value from 0 up to (but not including) 360° is placed verbatim, with no acute-supplement conversion.
+  - **Enter or click** places the next dot at that exact point. There is no auto-placement.
 - These are **transient construction guides only**: no document model change, no file format change, no undo entry for the typed values. The number and angle are discarded when the point is placed or the polygon is finished. A later feature will promote them into saved constraints.
 
 ## Current Behavior and Constraints
@@ -21,25 +21,25 @@
 ## UX Specification
 
 ### Live guide (mouse only)
-- After the first corner, the popup shows:
-  - `Distance  12.5 cm` — from the last placed point to the preview point.
-  - Once `_draft.Count >= 2`: `Angle  45°  ↰` — the acute angle between the previous side and the preview side, plus a left/right marker.
-- The popup sits beside the preview point, offset perpendicular to the side, using the same visual language as the existing `measure` pill.
-- The existing per-side length labels stay; the current side's label is hidden while the popup is visible to avoid double text.
+- Before any corner is placed, there is no popup and no construction input.
+- After the first corner, the popup shows `Distance  12.5 cm` — from the last placed point to the preview point.
+- Once `_draft.Count >= 2`, it also shows `Angle  135°  ↰` — the **interior angle** at the previous dot between the incoming side and the preview side, on the tracked side.
+- The popup is anchored at the **previous dot** (the last placed point), offset to the acute side of the angle if possible; with no previous side it sits above the dot. It uses the same visual language as the existing `measure` pill.
+- Existing per-side length labels stay; any label that would overlap the popup is hidden.
 - The preview point remains the current `PolygonPoint(world)` result, including Shift snapping when no field is typed.
 
 ### Typing a distance
 - With at least one placed corner, typing a digit or `.` activates the **Distance** field.
 - The preview is placed exactly that distance from the last point, along the current cursor direction (the angle stays live).
-- Typed distance overrides grid/length snapping. Moving the mouse changes the angle, not the distance.
+- Typed distance is exact: it bypasses grid and `LengthStep` snapping. Moving the mouse changes the angle, not the distance.
 - The popup shows the typed text and the unit (`cm`/`in`), with a caret/active highlight.
 
 ### Tab and the angle
 - **Tab** switches to the **Angle** field. The distance value stays locked if it was typed; otherwise the distance stays live from the cursor.
-- Typing an angle (degrees) places the preview at that acute angle from the previous side, on the side the cursor is on.
-- If no previous side exists (only one corner placed), the Angle field is disabled/hidden; Tab does nothing and the popup shows only Distance.
-- **Shift+Tab** returns to Distance. **Tab** from Angle may either cycle back to Distance or place the point; recommendation: cycle back, with **Enter** placing (see open questions).
-- Typed angle overrides Shift's 15° snapping. The untyped field keeps following the cursor.
+- Typing an angle (degrees, `0 ≤ angle < 360`) places the preview at that **interior angle** from the previous side, on the tracked side. The tracked side starts on the acute side and stays there; moving across the previous line shows a reflex angle instead of flipping to the acute supplement.
+- No previous side exists (only one corner placed): the Angle field is hidden/disabled; Tab does nothing and the popup shows Distance only.
+- **Tab from Angle returns to Distance.** Enter or click places the point; there is no auto-placement.
+- Typed angle is exact: it overrides Shift's 15° snapping. The untyped field keeps following the cursor.
 
 ### Placing the point
 - **Enter** or a click places the preview point exactly. Enter must place the point, not finish the polygon, while construction input is active.
@@ -52,9 +52,9 @@
 stateDiagram-v2
     [*] --> Live
     Live --> Distance: digit / .
-    Live --> Angle: Tab
+    Live --> Angle: Tab (only with a previous side)
     Distance --> Angle: Tab
-    Angle --> Distance: Shift+Tab / Tab
+    Angle --> Distance: Tab
     Distance --> Live: Esc / Backspace when empty
     Angle --> Live: Esc / Backspace when empty
     Distance --> Live: Enter / click places point
@@ -72,21 +72,22 @@ stateDiagram-v2
   - inches: `value * 2.54`.
 - Reject non-finite or `<= 0`; clamp to a small minimum (e.g. `0.01 cm`) and show the field invalid rather than placing a degenerate point.
 
-### Angle
-- Let `anchor = _draft[^1]`, `previous = _draft[^2]` (when it exists), `prevDir = normalize(anchor - previous)`, `cursorDir = normalize(cursor - anchor)`.
-- The live turn is `turn = atan2(cross(prevDir, cursorDir), dot(prevDir, cursorDir))` in `(-π, π]`.
-- The displayed/typed angle is the **acute deviation from the previous side's forward direction**:
-  - `acute = min(|turn|, π - |turn|)` in `[0, π/2]`.
-  - `side = sign(turn)` (+1 left, -1 right), retaining the last non-zero side when the cursor is exactly collinear.
-- A typed angle `α` (degrees, recommended range `0..90`) produces `turn = side * α` and `direction = rotate(prevDir, turn)`.
-- `0°` means continue in the previous forward direction. The side marker is irrelevant at 0°.
-- If the user types an obtuse angle, recommendation: clamp to 90° and show a hint; the acute guide is the contract. (See open questions.)
+### Interior angle
+- Let `anchor = _draft[^1]`, `previous = _draft[^2]` (when it exists).
+- `back = normalize(previous - anchor)` points from the anchor back along the incoming side; `out = normalize(cursor - anchor)` is the new side.
+- The oriented turn from `back` to `out` is `turn = atan2(cross(back, out), dot(back, out))` in `(-π, π]`.
+- The guide tracks one side `s ∈ {+1, -1}`:
+  - It starts on the **acute side**: the side whose angle between the rays is the smaller one. That is `s = sign(turn)`; if `turn == 0`, keep the last side (default `+1`).
+  - It keeps `s` for the whole side. Moving across the previous line makes the angle reflex (`>180°`) instead of flipping to the acute supplement.
+- The displayed interior angle is `α = (s > 0 ? turn : -turn) mod 2π`, in `[0, 360)` degrees. Use a positive modulo so a negative value wraps to the reflex side.
+- A typed angle `α` is used verbatim on the tracked side: `direction = rotate(back, s * α)`. No acute-supplement conversion. Accept `0 ≤ α < 360`; `360` is rejected as out of range.
+- `180°` continues straight; `90°` turns perpendicular on the tracked side; `270°` is the reflex perpendicular.
 - With only one corner, there is no previous side: no angle guide and no Angle field.
 
 ### Combining typed and live values
-- Both typed: `point = anchor + rotate(prevDir, side * typedAngle) * typedDistance`.
-- Distance typed only: `point = anchor + normalize(cursor - anchor) * typedDistance`.
-- Angle typed only: `point = anchor + rotate(prevDir, side * typedAngle) * liveDistance`.
+- Both typed: `point = anchor + rotate(back, s * typedAngle) * typedDistance`.
+- Distance typed only: `point = anchor + out * typedDistance`.
+- Angle typed only: `point = anchor + rotate(back, s * typedAngle) * liveDistance`.
 - Neither: existing `PolygonPoint(world)` behavior, including Shift snapping.
 - Typed fields are exact and bypass `GridStep`/`LengthStep`/15° snapping. Untyped fields follow the existing Shift behavior.
 
@@ -99,8 +100,8 @@ Add a small state object, not a document model change:
 | --- | --- |
 | `ConstructionField Field` | `None`, `Distance`, `Angle` |
 | `string DistanceText` | Raw typed distance, display units |
-| `string AngleText` | Raw typed angle, degrees |
-| `int LastSide` | Last non-zero side (+1/-1), used when the cursor is collinear |
+| `string AngleText` | Raw typed interior angle, degrees |
+| `int TrackedSide` | `0` until the first guide, then `+1`/`-1`; kept for the whole side |
 | `bool Active` | `Field != None`; also drives shortcut suppression |
 
 Suggested shape:
@@ -112,7 +113,7 @@ private sealed class ConstructionInput
     public ConstructionField Field;
     public string DistanceText = "";
     public string AngleText = "";
-    public int LastSide = 1;
+    public int TrackedSide; // 0 until chosen; then +1 or -1 for the current vertex
     public bool Active => Field != ConstructionField.None;
 }
 
@@ -133,9 +134,9 @@ private readonly record struct ConstructionGuide(
     Vector2? Previous,
     Vector2 Preview,
     float LiveDistance,
-    float? LiveAngle,
+    float? LiveInteriorAngle,
     float Distance,
-    float? Angle,
+    float? InteriorAngle,
     int Side,
     ConstructionField Field);
 
@@ -144,6 +145,7 @@ private ConstructionGuide? BuildGuide(Vector2 world)
 
 - `BuildGuide` returns `null` when `_draft.Count == 0`.
 - It parses `DistanceText`/`AngleText` once per call (cheap; called on pointer move/key press).
+- When a previous side exists and `TrackedSide == 0`, it sets `TrackedSide = sign(turn)` (or keeps `+1` when exactly collinear). The side is not recomputed until the point is placed.
 - `PolygonPoint(world)` returns `BuildGuide(world)?.Preview ?? world`.
 - `PointerMove` and every key edit call a small `RefreshDraftCursor()`:
   ```csharp
@@ -163,8 +165,8 @@ public bool ConstructionTyping { get; }
 Behavior:
 - Digits, `.`, `,`, `-`: append to the active field (or activate Distance if none); accept.
 - `Backspace`: remove the last character; deactivate the field when empty; accept.
-- `Tab`: switch Distance ↔ Angle (Shift+Tab backwards); activate Angle even if Distance was not typed, when a previous side exists; accept. Reject when no previous side.
-- `Enter`/`Return`: if construction is active, place the preview point; accept. Otherwise return `false` so the normal polygon finish runs.
+- `Tab`: switch Distance ↔ Angle; **Tab from Angle returns to Distance**. Activate Angle even if Distance was not typed, when a previous side exists; accept. Reject when no previous side.
+- `Enter`/`Return`: if construction is active, place the preview point; accept. Otherwise return `false` so the normal polygon finish runs. There is no auto-placement.
 - `Esc`: if construction is active, clear it; accept. Otherwise return `false` so the normal cancel runs.
 - Any other key: return `false`.
 
@@ -203,12 +205,12 @@ Extend the draft block in `PatternEditor.SceneJson`:
 "construction": {
   "anchor": [200, 0],
   "previous": [230, 0],
-  "preview": [230, 20],
+  "preview": [200, 20],
   "liveDistance": 20,
-  "liveAngle": 90,
+  "liveInteriorAngle": 90,
   "distance": 20,
-  "angle": 90,
-  "side": 1,
+  "interiorAngle": 90,
+  "trackedSide": 1,
   "field": "angle",
   "distanceText": "",
   "angleText": "90",
@@ -216,8 +218,10 @@ Extend the draft block in `PatternEditor.SceneJson`:
 }
 ```
 
-- `distance`/`angle` are the effective values (typed when present, otherwise live), in cm/degrees.
-- `liveDistance`/`liveAngle` are always from the raw cursor, so the popup can show the other field as live.
+- `distance`/`interiorAngle` are the effective values (typed when present, otherwise live), in cm/degrees.
+- `interiorAngle` is the interior angle at `anchor`, in `[0, 360)`.
+- `liveDistance`/`liveInteriorAngle` are always from the raw cursor, so the popup can show the other field as live.
+- `trackedSide` is `+1`/`-1`; the side is fixed for the current vertex.
 - `previous` is absent when there is no previous side.
 - The preview point is also the last point of `draft`, so the QML already draws the guide line; `construction` drives the popup.
 
@@ -226,10 +230,10 @@ Extend the draft block in `PatternEditor.SceneJson`:
   - Row 1: `Distance  <value or typed text> cm/in`
   - Row 2: `Angle  <value or typed text>°  ↰/↱` (hidden when no previous side)
   - Active field highlighted; caret drawn as a `|` after the text.
-  - Hint row: `Tab: angle   Enter: place` (localized).
-- Position it near the preview point, offset perpendicular to the current side, clamped to the viewport.
+  - Hint row: `Tab: distance/angle   Enter/click: place` (localized).
+- Anchor the popup at the **previous dot** (`construction.anchor`), offset to the acute side of the angle when possible; with no previous side, place it above the dot. Clamp to the viewport.
 - Draw it after the draft and existing measures so it stays on top.
-- Hide the current side's `draftMeasures` label while the guide is visible to avoid overlapping pills.
+- Hide any `draftMeasures` label that would overlap the popup.
 
 ### 7. Lifecycle
 Clear the construction state in:
@@ -252,26 +256,29 @@ The state is never serialized and never enters `History`. Only the final `AddPie
    - Clear state after placement.
 3. **Payload**
    - Emit `construction` from `SceneJson`.
-   - Hide the current side's `draftMeasures` label when the guide is active.
+   - Hide any `draftMeasures` label that would overlap the popup.
 4. **QML**
    - Route keys from `PatternView`.
-   - Add the two-row popup and caret.
+   - Add the two-row popup at the previous dot and caret.
    - Add `App.constructionTyping` to `Main.qml`'s shortcut filter.
 5. **Units/localization**
    - Set `DisplayUnitToCm` from `AppController.Imperial`.
-   - Add `Distance`, `Angle`, `Tab: angle`, `Enter: place` to the catalogs.
+   - Add `Distance`, `Angle`, `Tab: distance/angle`, `Enter/click: place` to the catalogs.
 6. **Tests**
-   - Core: angle math, side selection, distance/angle placement, units, clearing, Shift precedence, first-side no angle, Enter/Esc/Backspace/Tab behavior.
-   - QML smoke: type a distance, Tab, type an angle, Enter; assert the placed point and popup payload; assert shortcuts are suppressed while typing; assert imperial input converts.
+   - Core: interior-angle math, tracked side staying fixed, reflex angles, exact distance/angle placement, units, clearing, Shift precedence, first dot with no guide, first side with distance only, Enter/Esc/Backspace/Tab behavior.
+   - QML smoke: type a distance, Tab, type an angle, Enter; assert the placed point and popup payload; assert Tab from Angle returns to Distance; assert shortcuts are suppressed while typing; assert imperial input converts.
 7. **Docs**
    - Update the Polygon section of `docs/USER_GUIDE.md` with the guide and typed input.
    - Note in the guide that the values are transient; saved constraints are future work.
 
 ## Edge Cases and Decisions
-- **No previous side**: only Distance; Angle hidden/disabled.
+- **First dot**: no popup, no distance, no angle, no input.
+- **No previous side**: distance only; Angle hidden/disabled.
 - **Zero or negative distance**: reject/clamp; do not place a duplicate point.
-- **Angle > 90°**: recommendation clamp to 90° and show the acute value; see open questions.
-- **Cursor exactly on the previous side**: keep the last non-zero side for the typed angle.
+- **Angle range**: accept `0 ≤ angle < 360` verbatim on the tracked side; `360` and invalid values are rejected. Reflex angles are allowed; no acute-supplement conversion.
+- **Tracked side**: chosen once from the acute side when the previous dot is placed; it stays fixed for the whole side. Crossing the previous line shows a reflex angle instead of flipping.
+- **Cursor exactly on the previous side**: keep the already tracked side; if none, default to `+1`.
+- **Cursor exactly on the anchor**: `out` has no direction; keep the last direction (or the previous side's forward direction) for the live angle instead of dividing by zero.
 - **Shift while a field is typed**: typed field stays exact; the other field may still snap.
 - **Typed value then mouse leaves the view**: the preview stays at the typed value; the live field updates when the mouse returns.
 - **Typing while the polygon has no corners**: ignore; the normal shortcuts apply.
@@ -279,16 +286,17 @@ The state is never serialized and never enters `History`. Only the final `AddPie
 - **Clicking while a field is active**: place the computed preview, not the raw cursor.
 - **Double-click finish**: clear input first, then finish.
 - **Undo/redo during draft**: clear typed values; the draft is transient.
+- **Popup position**: at the previous dot, offset to the acute side of the angle if possible; hide any side label it overlaps.
 
 ## Risks
 | Risk | Mitigation |
 | --- | --- |
 | Single-key shortcuts fire while typing digits | `App.constructionTyping` in the `Shortcut` filter; accept the key in `Keys.onPressed`; test in the smoke pass. |
 | Tab moves focus instead of switching fields | Accept the Tab key while construction is active; keep focus on the 2D view. |
-| Angle side flips unexpectedly near collinearity | Retain the last non-zero side; show the side marker; test exact-collinear cases. |
+| Angle side flips unexpectedly near collinearity | Choose the tracked side once and keep it; show the side marker; test exact-collinear and reflex cases. |
 | Units/locale parsing differences | Centralize parsing in the editor; accept `.` and `,`; convert with `DisplayUnitToCm`; test imperial. |
 | Typed values conflict with Shift snapping | Typed fields override; document the precedence. |
-| Popup overlaps existing side labels | Hide the current side's label while the guide is visible; clamp the popup to the viewport. |
+| Popup overlaps existing side labels | Hide any side label that overlaps the popup; clamp the popup to the viewport. |
 | Stale values after undo/tool change | Clear in `Cancel`, `FinishPolygon`, `PatternTool`, and on document changes. |
 
 ## Future: Saved Constraints
@@ -297,11 +305,11 @@ The state is never serialized and never enters `History`. Only the final `AddPie
   - Serialized with the piece/points, edited by selecting the point/edge, and maintained through insert/delete/cut/mirror like seams.
 - The transient helper can then be the input surface for creating/editing those constraints without changing the interaction.
 
-## Open Questions
-1. **Angle convention**: is the acute deviation from the previous side's forward direction correct (0° = straight, 90° = perpendicular), or should the popup show the interior angle (180° = straight)?
-2. **Placement trigger**: Enter/click after typing, or should the point auto-place as soon as the angle's last digit is typed?
-3. **First side**: no angle (as requested), or an absolute angle from +X?
-4. **Angles above 90°**: clamp to 90°, reject, or accept the acute supplement and flip the side?
-5. **Tab from Angle**: cycle back to Distance, or place the point?
-6. **Typed distance**: exact (recommended) or snapped to `LengthStep`/`GridStep`?
-7. **Popup and existing labels**: hide the current side's length label (recommended) or keep both?
+## Decisions
+1. **Angle**: interior angle, always. It is measured at the previous dot between the incoming side and the new side; `180°` is straight, `90°` is perpendicular, and reflex angles are allowed. The guide starts on the acute side and keeps that side.
+2. **Placement**: Enter or click places the point. There is no auto-placement.
+3. **First dot**: no distance or angle guide, and no construction input.
+4. **Typed angle**: any value in `[0, 360)` is placed verbatim on the tracked side. No acute-supplement conversion; the typed angle is discarded when the point is placed.
+5. **Tab**: toggles Distance ↔ Angle. Tab from Angle returns to Distance.
+6. **Typed distance**: exact; no `LengthStep`/`GridStep` snapping.
+7. **Popup**: anchored at the previous dot, offset to the acute side of the angle if possible; hide any side label it overlaps.
