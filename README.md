@@ -60,6 +60,22 @@ Marvelous Designer.
   skeleton, rigging or animation.
 - **Rendering** – the 3D view is GPU accelerated and falls back to CPU rendering when it has to.
 
+## Features being added in this fork
+
+I'm using this app as a gateway into understanding garment simulation, design, and UX design. I'm picking features
+just out of instinct - based on what my needs are as I use this app for my projects. Here's what I've added 
+so far. You'll find the roadmap I intend to follow (for my own reference, more than anything) in the Issues.
+
+- **Garment Segments** - A pattern segment that can be repeated through the garment. Imagine multiple pockets
+that all look identical, or pant leg parts that mirror on two sides - they can be drawn once, converted to a 
+segment and duplicated. The piece shapes remain in sync with the Segment and can only be edited via the Segment,
+but individual pieces can be stitched, placed independently. A change to the Segment shape will be propagated.
+De-coupling a piece from the Segment, mirroring a child of a Segment is not yet implemented.
+- **Polygon drawing assistance** - Polygon drawing is made to feel more like Fusion360. This is part of a larger
+family of changes that'll improve the usability of pattern drawing. For now, you're able to type out the length of
+the segment and the relative angle to the previous segment to get precise and easy placing of lines in a polygon.
+This is useful especially when you're inputting a hand-drawn or printed pattern into the app.
+
 ## Building
 
 There is one script per platform; both take the same commands.
