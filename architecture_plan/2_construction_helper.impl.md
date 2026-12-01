@@ -20,3 +20,8 @@
 - **Scope:** move the popup with the pointer, add a bordered text box around the active number with the caret at the start, and make Backspace field-only (consumed when empty).
 - **Artifacts:** `construction.cursor` in the scene payload; `constructionGuide` positions at the pointer; text box and caret in `PatternView.qml`; `ConstructionBackspace` keeps the field active when empty.
 - **Verification:** `PolygonConstructionTests` covers empty Backspace staying in the field; non-localization suite passed (234 tests); the smoke pass printed `smoke test passed` with the pointer-position check.
+
+## Stage 5 – Angle arc and interior flip (Status: ✅ Complete)
+- **Scope:** draw a dotted angle arc at a fixed radius around the previous dot; flip to the interior angle while untyped; freeze the shown side once an angle is typed.
+- **Artifacts:** `BuildGuide` flips the tracked side when no angle is typed and keeps it when typed; `constructionGuide` draws the dotted arc from the previous side through the shown angle.
+- **Verification:** `PolygonConstructionTests` covers the untyped flip and the typed reflex angle on the shown side; non-localization suite passed (235 tests); the smoke pass printed `smoke test passed`.

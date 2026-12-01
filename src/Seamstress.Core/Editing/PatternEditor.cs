@@ -473,26 +473,29 @@ public sealed class PatternEditor
         {
             Vector2 back = prev - anchor;
             back = back.LengthSquared() > 1e-12f ? Vector2.Normalize(back) : -outDir;
-            float turn = MathF.Atan2(Cross(back, outDir), Vector2.Dot(back, outDir));
-            if (_construction.TrackedSide == 0)
-                _construction.TrackedSide = turn > 1e-6f ? 1 : turn < -1e-6f ? -1 : 1;
-            side = _construction.TrackedSide;
-            liveInterior = InteriorDegrees(back, outDir, side);
 
             if (typedAngle is { } typed)
             {
+                // A typed angle keeps the side that was shown by the live guide and uses the value verbatim.
+                if (_construction.TrackedSide == 0)
+                {
+                    float rawTurn = MathF.Atan2(Cross(back, outDir), Vector2.Dot(back, outDir));
+                    _construction.TrackedSide = rawTurn >= 0 ? 1 : -1;
+                }
+                side = _construction.TrackedSide;
                 direction = Rotate(back, side * typed * MathF.PI / 180f);
                 interior = NormalizeDegrees(typed);
-            }
-            else if (_constrain)
-            {
-                direction = SnapDirection(outDir);
-                interior = InteriorDegrees(back, direction, side);
+                liveInterior = InteriorDegrees(back, outDir, side);
             }
             else
             {
-                direction = outDir;
-                interior = liveInterior;
+                // No typed angle: flip the tracked side to the interior (smaller) angle as the pointer moves.
+                direction = _constrain ? SnapDirection(outDir) : outDir;
+                float turn = MathF.Atan2(Cross(back, direction), Vector2.Dot(back, direction));
+                side = turn >= 0 ? 1 : -1;
+                _construction.TrackedSide = side;
+                interior = InteriorDegrees(back, direction, side);
+                liveInterior = InteriorDegrees(back, outDir, side);
             }
         }
         else

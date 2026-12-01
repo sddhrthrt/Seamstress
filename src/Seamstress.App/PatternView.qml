@@ -255,6 +255,25 @@ Item {
                 const len = Math.hypot(sideX, sideY)
                 if (len > 1e-3) { nx = sideX / len; ny = sideY / len }
             }
+            if (g.previous && g.interiorAngle !== undefined && g.interiorAngle > 0.5) {
+                // Dotted arc at a fixed screen radius around the previous dot, sweeping the shown angle.
+                const start = Math.atan2(g.previous[1] - g.anchor[1], g.previous[0] - g.anchor[0])
+                const sweep = (g.trackedSide > 0 ? 1 : -1) * g.interiorAngle * Math.PI / 180
+                const radius = 28 / root.zoom
+                ctx.strokeStyle = g.field === "angle" ? root.accent : App.themeAnnotation
+                ctx.lineWidth = 1.5
+                ctx.setLineDash([3, 3])
+                ctx.beginPath()
+                const steps = Math.max(8, Math.ceil(g.interiorAngle / 5))
+                for (let i = 0; i <= steps; i++) {
+                    const a = start + sweep * (i / steps)
+                    const x = root.sx(g.anchor[0] + Math.cos(a) * radius)
+                    const y = root.sy(g.anchor[1] + Math.sin(a) * radius)
+                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                }
+                ctx.stroke()
+                ctx.setLineDash([])
+            }
             const hasAngle = g.previous !== undefined
             const distanceActive = g.field === "distance"
             const angleActive = g.field === "angle"

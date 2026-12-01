@@ -23,7 +23,8 @@
 ### Live guide (mouse only)
 - Before any corner is placed, there is no popup and no construction input.
 - After the first corner, the popup shows `Distance  12.5 cm` — from the last placed point to the preview point.
-- Once `_draft.Count >= 2`, it also shows `Angle  135°  ↰` — the **interior angle** at the previous dot between the incoming side and the preview side, on the tracked side.
+- Once `_draft.Count >= 2`, it also shows `Angle  135°  ↰` — the **interior angle** at the previous dot between the incoming side and the preview side. A dotted arc at a fixed screen radius around the previous dot shows the same angle.
+- While no angle is typed, the guide flips to the interior (smaller) side as the pointer crosses the previous line. Once an angle is typed, the side shown is frozen and the typed value replaces the displayed angle on that side.
 - The popup **follows the pointer**, using the same offset logic as the existing `measure` pill: it sits beside the pointer, offset away from the previous side (or above it with no previous side), and is clamped to the viewport.
 - Existing per-side length labels stay; any label that would overlap the popup is hidden.
 - The preview point remains the current `PolygonPoint(world)` result, including Shift snapping when no field is typed.
@@ -79,12 +80,12 @@ stateDiagram-v2
 - `back = normalize(previous - anchor)` points from the anchor back along the incoming side; `out = normalize(cursor - anchor)` is the new side.
 - The oriented turn from `back` to `out` is `turn = atan2(cross(back, out), dot(back, out))` in `(-π, π]`.
 - The guide tracks one side `s ∈ {+1, -1}`:
-  - It starts on the **acute side**: the side whose angle between the rays is the smaller one. That is `s = sign(turn)`; if `turn == 0`, keep the last side (default `+1`).
-  - It keeps `s` for the whole side. Moving across the previous line makes the angle reflex (`>180°`) instead of flipping to the acute supplement.
-- The displayed interior angle is `α = (s > 0 ? turn : -turn) mod 2π`, in `[0, 360)` degrees. Use a positive modulo so a negative value wraps to the reflex side.
-- A typed angle `α` is used verbatim on the tracked side: `direction = rotate(back, s * α)`. No acute-supplement conversion. Accept `0 ≤ α < 360`; `360` is rejected as out of range.
-- `180°` continues straight; `90°` turns perpendicular on the tracked side; `270°` is the reflex perpendicular.
-- With only one corner, there is no previous side: no angle guide and no Angle field.
+  - **While no angle is typed**, it flips to the interior (smaller) angle: `s = sign(turn)` and `α = |turn|`, so `α` is in `[0, 180]`. Moving across the previous line flips the side instead of showing a reflex angle.
+  - **Once an angle is typed**, the side shown at that moment is frozen. The typed value replaces the displayed angle on that side, so `α` can be reflex (`0 ≤ α < 360`).
+- A typed angle is used verbatim: `direction = rotate(back, s * α)`. No acute-supplement conversion. `360` is rejected as out of range.
+- A dotted arc is drawn around the previous dot at a fixed screen radius, sweeping from the previous side through the displayed angle on the tracked side.
+- `180°` continues straight; `90°` turns perpendicular on the tracked side; `270°` is the reflex perpendicular on the frozen side.
+- With only one corner, there is no previous side: no angle guide, no arc, and no Angle field.
 
 ### Combining typed and live values
 - Both typed: `point = anchor + rotate(back, s * typedAngle) * typedDistance`.
@@ -311,10 +312,10 @@ The state is never serialized and never enters `History`. Only the final `AddPie
 - The transient helper can then be the input surface for creating/editing those constraints without changing the interaction.
 
 ## Decisions
-1. **Angle**: interior angle, always. It is measured at the previous dot between the incoming side and the new side; `180°` is straight, `90°` is perpendicular, and reflex angles are allowed. The guide starts on the acute side and keeps that side.
+1. **Angle**: interior angle, always. It is measured at the previous dot between the incoming side and the new side; `180°` is straight, `90°` is perpendicular. While untyped it flips to the interior (smaller) side; a typed angle freezes the shown side and can be reflex. A dotted arc at a fixed radius shows it.
 2. **Placement**: Enter or click places the point. There is no auto-placement.
 3. **First dot**: no distance or angle guide, and no construction input.
-4. **Typed angle**: any value in `[0, 360)` is placed verbatim on the tracked side. No acute-supplement conversion; the typed angle is discarded when the point is placed.
+4. **Typed angle**: any value in `[0, 360)` is placed verbatim on the side shown when typing starts. No acute-supplement conversion; the typed angle is discarded when the point is placed.
 5. **Tab**: toggles Distance ↔ Angle. Tab from Angle returns to Distance.
 6. **Typed distance**: exact; no `LengthStep`/`GridStep` snapping.
 7. **Popup**: follows the pointer with the `measure`-style offset; the active number sits in a text box, the caret starts at its left, and Backspace edits only that number (an empty number is consumed and does nothing). Hide any side label it overlaps.

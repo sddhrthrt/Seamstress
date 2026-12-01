@@ -87,16 +87,28 @@ public class PolygonConstructionTests
     }
 
     [Fact]
-    public void ReflexAngleStaysOnTheTrackedSide()
+    public void InteriorAngleFlipsWhenNotTyped()
+    {
+        var editor = Editor(out _);
+        editor.PointerDown(new Vector2(0, 0), 1, false);
+        editor.PointerDown(new Vector2(10, 0), 1, false);
+
+        editor.PointerMove(new Vector2(10, 10), 1);
+        Assert.Equal(-1, editor.ConstructionTrackedSide);
+        Assert.Equal(90f, editor.ConstructionInteriorAngle!.Value, 0.01f);
+
+        editor.PointerMove(new Vector2(10, -10), 1);    // flip to the interior side
+        Assert.Equal(1, editor.ConstructionTrackedSide);
+        Assert.Equal(90f, editor.ConstructionInteriorAngle!.Value, 0.01f);
+    }
+
+    [Fact]
+    public void TypedReflexAngleKeepsTheShownSide()
     {
         var editor = Editor(out var ws);
         editor.PointerDown(new Vector2(0, 0), 1, false);
         editor.PointerDown(new Vector2(10, 0), 1, false);
-        editor.PointerMove(new Vector2(10, 10), 1);     // choose the clockwise side
-        editor.PointerMove(new Vector2(10, -10), 1);    // cross the line; the angle becomes reflex
-
-        Assert.Equal(-1, editor.ConstructionTrackedSide);
-        Assert.Equal(270f, editor.ConstructionInteriorAngle!.Value, 0.01f);
+        editor.PointerMove(new Vector2(10, 10), 1);     // tracked side is clockwise
 
         Assert.True(editor.ConstructionType("10"));
         Assert.True(editor.ConstructionTab());
